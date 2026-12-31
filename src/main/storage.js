@@ -1,9 +1,12 @@
 let lockTail = Promise.resolve()
 
+/** @template T
+ * @param {() => Promise<T>} fn
+ */
 function withLock(fn) {
   const task = lockTail.then(fn)
   // 当前调用方仍能收到错误，下一次操作不受影响。
-  lockTail = task.catch(() => {})
+  lockTail = task.then(() => {}, () => {})
   return task
 }
 
@@ -18,6 +21,9 @@ const bodyKey = id => 'rt:body:' + id
 async function getRoom(id) {
   const room = typeof id === 'string' && await load(roomKey(id))
   check(room, '找不到这个房间')
+  room.workspaceMode ??= room.toolPolicy === 'scoped_review' ? 'existing' : 'none'
+  room.workspaceDirName ??= null
+  room.workspaceFiles ??= []
   return room
 }
 
@@ -30,7 +36,7 @@ async function getRound(roomId, n) {
 function roomSummary(room) {
   const { id, title, mode, toolPolicy, projectName, updatedAt, archived, attentionCount } = room
   return {
-    id, title, mode, toolPolicy, projectName, updatedAt, archived, attentionCount,
+    id, title, mode, toolPolicy, projectName, updatedAt, archived, attentionCount, workspaceMode: room.workspaceMode,
     seatCount: room.seats.length, currentRound: room.lastRoundNo,
     status: archived ? 'archived' : room.activeRound ? 'running' : 'idle',
   }
@@ -60,6 +66,14 @@ async function readIndex(key = 'rt:index') {
 
 async function saveRoom(room, round = null) {
   if (round) {
+    // 所有收卷、提前亮牌和巡检都在同一把锁内保存，归档失败不能丢失已收回复。
+    if (room.workspaceMode === 'new' && round.settledOutcome) {
+      try {
+        await writeWorkspaceRound(room, round)
+      } catch (error) {
+        room.workspaceError = '第 ' + round.roundNo + ' 轮归档失败：' + error.message
+      }
+    }
     await save(roundKey(room.id, round.roundNo), round)
     const tasks = roundTasks(round)
     room.activeRound = tasks.some(t => t.sessionStatus !== 'idle') ? round.roundNo : null

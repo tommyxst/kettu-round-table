@@ -20,19 +20,20 @@ function parseAgentLines(text) {
   return agents
 }
 
-async function loadCatalog() {
-  const [{ agents }, { projects }, { roles }, limits, { accounts }, result] = await Promise.all([
-    kettu.call('workspace.agents'), kettu.call('workspace.projects'), kettu.call('workspace.roles'),
+async function loadCatalog(checkRoot = false) {
+  const [{ agents }, { projects }, { roles }, limits, { accounts }, result, workspaceRoot] = await Promise.all([
+    kettu.call('workspace.agents'), kettu.call('workspace.projects', { includeArchived: checkRoot }), kettu.call('workspace.roles'),
     kettu.call('sessions.limits'), kettu.call('usage.limits.list'),
-    kettu.call('tools.call', 'list_agents', { limits: true }),
+    kettu.call('tools.call', 'list_agents', { limits: true }), getWorkspaceRoot(),
   ])
+  if (checkRoot) checkWorkspaceRoot(workspaceRoot, projects)
   /** @type {any} */
   const data = result?.data
   const details = Array.isArray(data) ? data : data?.agents ?? parseAgentLines(result?.text)
   const all = new Map(agents.map(a => [a.id, a]))
   for (const a of details) if (!all.has(a.id)) all.set(a.id, a)
   return {
-    type: 'catalog', limits,
+    type: 'catalog', limits, workspaceRoot,
     projects: projects.filter(p => !p.archived && !p.missing).map(({ projectKey, projectName, projectPath }) =>
       ({ projectKey, projectName, projectPath })),
     roles: roles.map(({ name, title }) => ({ name, title })),
@@ -113,7 +114,8 @@ async function dispatchTasks(room, round, tasks) {
         await assertOwnedSession(seat.sessionId, room.id, seat.seatId)
         await kettu.call('sessions.send', { id: seat.sessionId, text: prompt })
       } else {
-        const args = { prompt, agent: seat.agent, project: room.projectPath, title: room.title + ' · ' + seat.label, report: false }
+        const project = room.toolPolicy === 'scoped_review' ? room.projectPath : null
+        const args = { prompt, agent: seat.agent, project, title: room.title + ' · ' + seat.label, report: false }
         for (const key of ['model', 'effort', 'role', 'mode']) if (seat[key]) args[key] = seat[key]
         const result = await kettu.call('tools.call', 'start_session', args)
         /** @type {any} */

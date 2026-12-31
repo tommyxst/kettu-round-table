@@ -13,8 +13,9 @@
 | `catalog:refresh` | `{}` | 刷新可用 Agent、模型、思考档位、项目列表、角色列表与配额上限 |
 | `room:open` | `{ roomId: string }` | 打开指定圆桌，返回该房间的 `room` 状态 |
 | `body:load` | `{ bodyId: string }` | 按需读取某条回复正文或总结正文（若对应席位仍处于盲答隐藏期，拒绝返回） |
-| `room:create` | `{ title, mode, toolPolicy, projectKey?, brief, seats, maxRounds?, startImmediately? }` | 创建新圆桌（2–4 个席位）；若 `startImmediately` 为 true，创建后直接发起第 1 轮 |
-| `brief:update` | `{ roomId, brief: { topic, goals?, constraints?, evidence? } }` | 更新议题材料，版本号 +1，仅对下一轮生效 |
+| `room:create` | `{ title, mode, toolPolicy, projectKey?, workspaceMode?, requestId?, projectName?, brief, seats, maxRounds?, startImmediately? }` | 创建新圆桌（2–4 个席位）；若 `startImmediately` 为 true，创建后直接发起第 1 轮 |
+| `workspace:cancel` | `{ requestId: string }` | 取消正在等待第 1 席位模型起名或 `projects.add` 宿主确认卡的建房请求；迟到回调不会触发建房或派发 |
+| `brief:update` | `{ roomId, brief: { topic, goals?, constraints?, evidence? } }` | 更新议题材料，版本号 +1，仅对下一轮生效（新建讨论项目同步刷新 `brief.md` 与 `evidence/`） |
 | `round:start` | `{ roomId, kind: 'discuss' \| 'blind_r1' \| 'cross_exam', targetSeatIds?, userPrompt?, blind?, anonymize?, interruptRunning? }` | 发起新一轮讨论、首轮盲答或匿名交叉质疑 |
 | `round:reveal` | `{ roomId, roundNo }` | 提前亮牌：停止仍在运行的席位，立刻公开已回复席位的内容 |
 | `exec:stop` | `{ roomId, roundNo, execId? }` | 停止正在运行的主轮次或正在运行的总结任务 |
@@ -32,7 +33,10 @@
 - `toolPolicy`: `'brief_only'`（仅看题面，禁工具）| `'scoped_review'`（受限查证，仅允许在绑定项目内读文件和搜索）
 - `brief`: `{ topic: string, goals?: string, constraints?: string, evidence?: Array<{ id?: string, label: string, content: string }> }`
 - `seats`: 2–4 项，每项 `{ label: string, agent: string, model?: string, effort?: string, role?: string, personaPrompt?: string }`
-
+- `workspaceMode?`: `'none'`（无项目）| `'existing'`（绑定存量项目，只读）| `'new'`（新建讨论项目，单写者落盘）。旧调用省略时按 `projectKey` / `toolPolicy` 自动推断：只要传入 `projectKey` 或 `toolPolicy === 'scoped_review'` 即视为 `'existing'`，否则为 `'none'`。
+- `requestId?`: 前端生成的建房请求编号，用于关联 `workspace:pending`、`workspace:cancel` 与建房完成后的 `room` 响应。
+- `projectName?`: 仅 `workspaceMode === 'new'` 生效；自定义侧边栏项目显示名，留空时由第 1 席位模型自动起名。
+- 校验规则：`'none'` 对应 `toolPolicy: 'brief_only'`，`'existing'` / `'new'` 对应 `toolPolicy: 'scoped_review'`；仅 `'existing'` 允许传 `projectKey` 且必须带有效 `projectKey`；`'new'` 要求插件已配置 `workspaceRoot`，未配置时直接拒绝并提示；`'none'` 忽略 `projectKey` 与 `projectName`。
 ---
 
 ## 二、脚本推往前端的消息（`ui.postMessage`）
@@ -60,12 +64,15 @@
   "projects": [
     { "projectKey": "your-project", "projectName": "your-project", "projectPath": "/path/to/your-project" }
   ],
+  "workspaceRoot": "/path/to/roundtable-root",
   "roles": [
     { "name": "code-reviewer", "title": "代码审查员" }
   ],
   "limits": { "atOnce": null, "perDay": null, "working": 0, "startedToday": 0, "widestMode": "default" }
 }
 ```
+
+`workspaceRoot` 来自插件设置项 `folder` 中的 `workspaceRoot`，用于「新建讨论项目」的落盘根目录；未配置时为 `null`。
 
 ### 2. `type: 'index'`
 
@@ -94,6 +101,8 @@
 ### 3. `type: 'room'`
 
 - `open?: boolean`：主动打开、初始化或新建房间时为 `true`，后台状态广播时为 `false`（前端若当前正在查看其他房间，收到 `open: false` 时不切换当前画面）。
+- `requestId?: string`：仅 `room:create` 新建项目完成时随响应带回，供前端匹配请求并关闭新建弹窗。
+- `room.workspaceError?: string | null`：归档或工作区落盘失败时记录错误提示；失败不会丢失已收回复，后续该轮重试成功后对应错误会被清除。
 
 ```json
 {
@@ -107,6 +116,10 @@
     "projectKey": "your-project",
     "projectName": "your-project",
     "projectPath": "/path/to/your-project",
+    "workspaceMode": "new",
+    "workspaceDirName": "rt-a1b2c3d4e5f6",
+    "workspaceFiles": ["brief.md", "rounds/r1.md"],
+    "workspaceError": null,
     "archived": false,
     "maxRounds": 4,
     "lastRoundNo": 1,
@@ -168,6 +181,8 @@
 }
 ```
 
+`room.workspaceMode` 为 `'none'` | `'existing'` | `'new'`；`room.workspaceDirName` 仅在 `'new'` 时为 `rt-<12位十六进制>`，其余为 `null`；`room.workspaceFiles` 仅在 `'new'` 时记录已落盘的公开文件相对路径列表（如 `["brief.md", "evidence/E01.md", "rounds/r1.md", "summary.md"]`），其余为空数组。
+
 ### 4. `type: 'seat:activity'`
 
 轻量状态更新（由 `session.activityChanged` 节流推送）：
@@ -188,9 +203,28 @@
 操作反馈：
 `{ type: 'toast', tone: 'info' | 'success' | 'warning' | 'danger', text: string }`
 
+### 8. `type: 'workspace:pending'`
+
+新建讨论项目的等待态通知（仅 `workspaceMode === 'new'` 时推送）：
+
+`{ type: 'workspace:pending', requestId, status: 'naming' | 'confirming' | 'declined' | 'expired' | 'failed', message, projectName? }`
+
+- `naming`：正在等待第 1 席位模型生成侧边栏项目显示名。
+- `confirming`：已准备好项目路径，正在等待 Kettu 弹出 `projects.add` 原生确认卡（`projectName` 为最终显示名）。
+- `declined` / `expired` / `failed`：用户拒绝确认、等待确认超时或流程失败。此时**不静默降级**：保留当前草稿与新建弹窗内容，由用户决定重试或改选「无项目 / 存量项目」；已取消或已失效 `requestId` 的迟到回调必须被忽略，不得触发建房或派发。
+
 ---
 
-## 三、开发约束（前后端共同遵守）
+## 三、新建讨论项目落盘与安全边界
+
+- **唯一写入口**：后端仅通过 `files.write` 写入 `workspaceRoot` 下由插件新建的排他随机子目录 `rt-<12位十六进制>`，拒绝路径穿越、符号链接逃逸以及任何写到该目录之外的请求；存量项目始终只读零写入。
+- **项目显示名**：侧边栏项目显示名留空时，由第 1 席位模型在临时无工具会话中自动生成，用完即归档；超时或失败时平滑回退到房间标题，不阻塞建房。
+- **只写公开文件**：仅落盘 `brief.md`、`evidence/E*.md`、正式亮牌后的 `rounds/r*.md` 与 `summary.md`；盲答未亮牌或 `stopped` 轮严禁落盘。
+- **宿主确认**：调用 `projects.add` 把新建目录加入 Kettu 项目列表时，每次都由 Kettu 弹出原生确认卡；用户拒绝则保留草稿，不建房也不派发。
+
+---
+
+## 四、开发约束（前后端共同遵守）
 
 1. **所有界面文案和文档必须通俗易懂**，禁止使用黑话或生造词。
 2. **盲答隔离**：盲答轮（`visibility === 'hidden'`）严禁推送 `seat:stream`，且 `room` 里隐藏 `bodyId`、`summary`、`stance`、`bodyPreview`，`body:load` 同步拦截未亮牌的 `bodyId`。

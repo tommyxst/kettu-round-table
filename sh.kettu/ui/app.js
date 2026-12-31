@@ -20,7 +20,7 @@ const TEMPLATES = [
     tag: '严肃评审 · 盲答互评',
     desc: '各位先独立写下方案评估，亮牌后再匿名互相挑刺，最后整理共识与少数派意见。',
     mode: 'review',
-    toolPolicy: 'brief_only',
+    workspaceMode: 'none',
     maxRounds: 4,
     topicPlaceholder: '写清备选方案、当前业务背景、核心关注点，以及你最纠结的取舍…',
     personas: [
@@ -36,7 +36,7 @@ const TEMPLATES = [
     tag: '严肃评审 · 项目只读',
     desc: '绑定本地项目只读核对源码，专门排查逻辑漏洞、遗漏边界和回归风险。',
     mode: 'review',
-    toolPolicy: 'scoped_review',
+    workspaceMode: 'existing',
     maxRounds: 4,
     topicPlaceholder: '说明本次改动的模块、文件范围或评审重点，席位会在所选项目内只读查证…',
     personas: [
@@ -52,7 +52,7 @@ const TEMPLATES = [
     tag: '自由讨论 · 实时围观',
     desc: '并发回答、边写边看，适合头脑风暴、多角度问诊和随时 @ 某位席位深入追问。',
     mode: 'discussion',
-    toolPolicy: 'brief_only',
+    workspaceMode: 'none',
     maxRounds: 6,
     topicPlaceholder: '抛出你想探讨的问题、想法或遇到的卡点，各位席位会从不同角度展开讨论…',
     personas: [
@@ -717,6 +717,7 @@ const state = {
 
   // Modal state
   activeTemplateId: 'arch-review',
+  workspaceRequest: null,
   createProjectKey: '',
   createProjectInitialized: false,
   createProjectInvalidated: false,
@@ -824,6 +825,17 @@ const el = {
   createProjectWrap: document.getElementById('create-project-wrap'),
   createProjectPicker: document.getElementById('create-project-picker'),
   createProjectHint: document.getElementById('create-project-hint'),
+  workspaceSetup: document.getElementById('workspace-setup'),
+  workspaceConfigured: document.getElementById('workspace-configured'),
+  workspaceName: document.getElementById('workspace-name'),
+  workspaceLocation: document.getElementById('workspace-location'),
+  workspacePending: document.getElementById('workspace-pending'),
+  workspaceStatus: document.getElementById('workspace-status'),
+  workspaceCancel: document.getElementById('workspace-cancel'),
+  workspaceRetry: document.getElementById('workspace-retry'),
+  workspaceNone: document.getElementById('workspace-none'),
+  workspaceEdit: document.getElementById('workspace-edit'),
+  createFooter: document.getElementById('create-footer'),
   createTopic: document.getElementById('create-topic'),
   createBriefExtra: document.getElementById('create-brief-extra'),
   createGoals: document.getElementById('create-goals'),
@@ -2758,12 +2770,11 @@ function renderInspector() {
   }
 
   addRule('讨论模式', room.mode === 'review' ? '严肃评审（首轮盲答）' : '自由讨论')
-  addRule(
-    '查证范围',
-    room.toolPolicy === 'scoped_review'
-      ? `项目只读（${room.projectName || room.projectKey || '已绑定'}）`
-      : '仅看题面（禁工具）',
-  )
+  const shared = room.workspaceMode === 'new'
+  addRule('讨论工作区', room.toolPolicy === 'scoped_review'
+    ? `${shared ? '新建讨论项目' : '存量项目'} · ${room.projectName || '已绑定'}（只读）`
+    : '无项目 · 仅看题面')
+  addRule('共享归档', shared ? room.workspaceError || `已归档 ${(room.workspaceFiles || []).length} 个公开文件` : '未启用')
   addRule('轮次进度', `${room.lastRoundNo || state.rounds.length} / ${room.maxRounds || '不限'} 轮`)
   addRule('议题版本', `v${room.brief?.version || 1}`)
 
@@ -2776,8 +2787,9 @@ function renderInspector() {
     addRule('估算费用', `$${room.totals.estUsd.toFixed(room.totals.estUsd < 0.01 ? 4 : 2)}（仅供参考）`)
   }
 
-  const boundaryText =
-    room.toolPolicy === 'scoped_review'
+  const boundaryText = shared
+    ? '席位只读查证。插件在专属目录中更新题面和材料，归档已公开的回复与总结。'
+    : room.toolPolicy === 'scoped_review'
       ? '席位以只读方式查证绑定项目内的代码，写文件、执行命令及项目外路径会被拦截；本插件只管理自己创建的席位会话，绝不触碰你的其他对话。'
       : '席位仅根据你给出的题目和参考材料作答，不读取本地项目文件；本插件只管理自己创建的席位会话，绝不触碰你的其他对话。'
   rulesCard.append(makeEl('div', 'rule-note', boundaryText))
@@ -3048,7 +3060,7 @@ function renderCreateProjectPicker() {
     if (state.createProjectKey) state.createProjectInvalidated = true
     state.createProjectKey = ''
     el.createProjectPicker.replaceChildren(makeEl('div', 'readonly-pill-box', '暂无可绑定的本地项目'))
-    el.createProjectHint.textContent = '当前 Kettu 中还没有可绑定的项目，请先改用「仅看题面」或在侧边栏添加项目。'
+    el.createProjectHint.textContent = '可改选「无项目」或「新建讨论项目」，也可以先在 Kettu 侧边栏添加项目。'
     return
   }
 
@@ -3112,11 +3124,46 @@ function renderCreateProjectPicker() {
     : '席位只允许在所选项目内只读查看文件与搜索代码。'
 }
 
-function syncCreatePolicyVisibility() {
-  const policy = getRadioValue('create-policy')
-  const scoped = policy === 'scoped_review'
-  el.createProjectWrap.hidden = !scoped
-  renderCreateProjectPicker()
+function syncCreateWorkspace() {
+  const mode = getRadioValue('create-workspace')
+  const root = state.catalog.workspaceRoot
+  el.createProjectWrap.hidden = mode !== 'existing'
+  if (mode === 'existing') renderCreateProjectPicker()
+  el.workspaceSetup.hidden = mode !== 'new' || Boolean(root)
+  el.workspaceConfigured.hidden = mode !== 'new' || !root
+  el.workspaceLocation.textContent = root ? `在 ${root} 下新建 rt-xxxx… 随机目录。显示名只用于侧边栏。` : ''
+  const blocked = Boolean(state.workspaceRequest) || !el.workspaceSetup.hidden
+  el.btnCreateOnly.disabled = blocked
+  el.btnCreateStart.disabled = blocked || Boolean(state.index.activeRoomId)
+}
+
+function showWorkspaceStatus(status, message, projectName) {
+  const waiting = status === 'naming' || status === 'confirming'
+  el.createDialogBody.inert = true
+  el.createFooter.hidden = true
+  el.workspacePending.hidden = false
+  el.workspaceStatus.textContent = status === 'naming' ? '第 1 席位正在生成项目名称…'
+    : status === 'confirming' ? `请在 Kettu 中确认添加项目「${projectName}」…`
+      : (projectName ? `「${projectName}」` : '') + message
+  el.workspaceCancel.hidden = !waiting
+  for (const button of [el.workspaceRetry, el.workspaceNone, el.workspaceEdit]) button.hidden = waiting
+  syncCreateWorkspace()
+}
+
+function clearWorkspaceRequest(cancel = true) {
+  if (!state.workspaceRequest) return
+  if (cancel) send({ type: 'workspace:cancel', requestId: state.workspaceRequest.requestId })
+  state.workspaceRequest = null
+  el.createDialogBody.inert = false
+  el.createFooter.hidden = false
+  el.workspacePending.hidden = true
+  syncCreateWorkspace()
+}
+
+function submitWorkspaceRequest() {
+  const payload = state.workspaceRequest
+  showWorkspaceStatus(payload.projectName ? 'confirming' : 'naming', '', payload.projectName)
+  send(payload)
 }
 
 function renderCreateTemplates() {
@@ -3136,10 +3183,10 @@ function applyCreateTemplate(templateId) {
   const tpl = TEMPLATES.find((t) => t.id === templateId) || TEMPLATES[0]
   state.activeTemplateId = tpl.id
   setRadioValue('create-mode', tpl.mode)
-  setRadioValue('create-policy', tpl.toolPolicy)
+  setRadioValue('create-workspace', tpl.workspaceMode)
   setRadioValue('create-max-rounds', String(tpl.maxRounds))
   el.createTopic.placeholder = tpl.topicPlaceholder
-  syncCreatePolicyVisibility()
+  syncCreateWorkspace()
 
   // Update personas while preserving user's chosen agents/models
   if (state.createSeats.length === 0) {
@@ -3519,6 +3566,7 @@ function openCreateDialog(templateId = 'arch-review') {
   closeActivePopover(false)
   el.createFormError.hidden = true
   el.createTitle.value = ''
+  el.workspaceName.value = ''
   el.createTopic.value = ''
   el.createGoals.value = ''
   el.createConstraints.value = ''
@@ -3534,7 +3582,6 @@ function openCreateDialog(templateId = 'arch-review') {
   applyCreateTemplate(tpl.id)
 
   const busyOther = Boolean(state.index.activeRoomId)
-  el.btnCreateStart.disabled = busyOther
   el.btnCreateStart.title = busyOther ? '当前已有另一场圆桌正在运行，可先点「仅创建房间」' : ''
   if (busyOther) {
     el.createFormError.textContent = '当前已有另一场圆桌正在运行，建议先点「仅创建房间」，等那边结束后再开始第 1 轮。'
@@ -3544,10 +3591,12 @@ function openCreateDialog(templateId = 'arch-review') {
   if (!el.dialogCreate.open) {
     el.dialogCreate.showModal()
   }
-  el.createTopic.focus()
+  el.createTitle.focus({ preventScroll: true })
+  el.createDialogBody.scrollTop = 0
 }
 
 function submitCreateRoom(startImmediately) {
+  if (state.workspaceRequest) return
   closeActivePopover(false)
   el.createFormError.hidden = true
   const showError = (msg) => {
@@ -3563,11 +3612,13 @@ function submitCreateRoom(startImmediately) {
   }
 
   const mode = getRadioValue('create-mode') || 'review'
-  const toolPolicy = getRadioValue('create-policy') || 'brief_only'
+  const workspaceMode = getRadioValue('create-workspace')
   const projectKey = state.createProjectKey
 
-  if (toolPolicy === 'scoped_review' && !projectKey) {
-    showError('选择「绑定项目只读」时，请先选择一个本地项目；如果暂无项目，可先选「仅看题面」。')
+  if (workspaceMode === 'new' && !state.catalog.workspaceRoot) return
+  if (workspaceMode === 'existing' && !projectKey) {
+    showError('请先选择一个存量项目，或改选「无项目」。')
+    el.createProjectWrap.scrollIntoView({ block: 'center' })
     return
   }
 
@@ -3626,14 +3677,20 @@ function submitCreateRoom(startImmediately) {
     type: 'room:create',
     title,
     mode,
-    toolPolicy,
+    workspaceMode,
+    toolPolicy: workspaceMode === 'none' ? 'brief_only' : 'scoped_review',
     brief,
     seats: seatsPayload,
     maxRounds: Number(getRadioValue('create-max-rounds')) || 4,
     startImmediately: Boolean(startImmediately),
   }
-  if (toolPolicy === 'scoped_review' && projectKey) {
-    payload.projectKey = projectKey
+  if (workspaceMode === 'existing') payload.projectKey = projectKey
+  if (workspaceMode === 'new') {
+    payload.projectName = el.workspaceName.value.trim()
+    payload.requestId = crypto.getRandomValues(new Uint32Array(4)).join('-')
+    state.workspaceRequest = payload
+    submitWorkspaceRequest()
+    return
   }
 
   send(payload)
@@ -3772,8 +3829,15 @@ function handleIncoming(msg) {
   if (!msg || typeof msg !== 'object') return
 
   switch (msg.type) {
+    case 'workspace:pending':
+      if (state.workspaceRequest && msg.requestId === state.workspaceRequest.requestId) {
+        if (msg.projectName) state.workspaceRequest.projectName = msg.projectName
+        showWorkspaceStatus(msg.status, msg.message, msg.projectName)
+      }
+      break
     case 'catalog': {
       state.catalog = {
+        workspaceRoot: msg.workspaceRoot || null,
         agents: Array.isArray(msg.agents) ? msg.agents : [],
         projects: Array.isArray(msg.projects) ? msg.projects : [],
         roles: Array.isArray(msg.roles) ? msg.roles : [],
@@ -3786,7 +3850,7 @@ function handleIncoming(msg) {
           const tpl = TEMPLATES.find((t) => t.id === state.activeTemplateId) || TEMPLATES[0]
           state.createSeats = buildDefaultCreateSeats(tpl)
         }
-        syncCreatePolicyVisibility()
+        syncCreateWorkspace()
         renderCreateSeats()
       }
       break
@@ -3841,6 +3905,10 @@ function handleIncoming(msg) {
     }
 
     case 'room': {
+      if (state.workspaceRequest && msg.requestId === state.workspaceRequest.requestId) {
+        clearWorkspaceRequest(false)
+        el.dialogCreate.close()
+      }
       const prevRoomId = state.room?.id || null
       const nextRoom = msg.room || null
       const nextRounds = Array.isArray(msg.rounds) ? msg.rounds : []
@@ -4246,9 +4314,23 @@ function wireEvents() {
 
   // Create Dialog events
   el.createForm.addEventListener('change', (event) => {
-    if (event.target?.name === 'create-policy') {
-      syncCreatePolicyVisibility()
+    if (event.target?.name === 'create-workspace') {
+      syncCreateWorkspace()
     }
+  })
+
+  document.getElementById('workspace-refresh').addEventListener('click', () => send({ type: 'catalog:refresh' }))
+  document.getElementById('workspace-existing').addEventListener('click', () => {
+    setRadioValue('create-workspace', 'existing')
+    syncCreateWorkspace()
+  })
+  el.workspaceCancel.addEventListener('click', () => clearWorkspaceRequest())
+  el.workspaceEdit.addEventListener('click', () => clearWorkspaceRequest())
+  el.workspaceRetry.addEventListener('click', submitWorkspaceRequest)
+  el.workspaceNone.addEventListener('click', () => {
+    setRadioValue('create-workspace', 'none')
+    clearWorkspaceRequest()
+    el.createDialogBody.scrollTop = 0
   })
 
   el.btnCreateAddEvidence.addEventListener('click', () => {
@@ -4286,6 +4368,7 @@ function wireEvents() {
     }
   })
   el.dialogCreate.addEventListener('close', () => {
+    clearWorkspaceRequest()
     closeActivePopover(false)
   })
 

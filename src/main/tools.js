@@ -10,7 +10,7 @@ function toolRoom(room) {
 // 新席位可能在 start_session 返回前调用工具。等派发登记完成，再检查调用方。
 function withToolLock(ctx, run) {
   return withLock(async () => {
-    if (ctx?.session && await ownerOf(ctx.session)) throw new Error('圆桌席位会话不能调用圆桌管理工具')
+    if (ctx?.session && (namingSessions.has(ctx.session) || await ownerOf(ctx.session))) throw new Error('圆桌席位会话不能调用圆桌管理工具')
     return run()
   })
 }
@@ -19,13 +19,13 @@ exports.list_rooms = async (args, ctx) => {
   return withToolLock(ctx, async () => {
     const index = await readIndex()
     if (!args.includeCatalog) return index
-    const { agents, projects, limits } = await loadCatalog()
+    const { agents, projects, limits, workspaceRoot } = await loadCatalog()
     return {
       ...index,
       catalog: {
         agents: agents.map(({ id, name, state, models, limitsSummary }) =>
           ({ id, name, state, models: models.slice(0, 8), limitsSummary })),
-        projects, limits,
+        projects, limits, workspaceRootConfigured: Boolean(workspaceRoot),
       },
     }
   })
@@ -76,27 +76,28 @@ function toolSeats(input, { agents, limits }, startImmediately) {
 }
 
 exports.create_room = async (args, ctx) => {
-  return withToolLock(ctx, async () => {
-    const { title, topic, goals, constraints, mode = 'discussion', toolPolicy = 'brief_only',
-      projectKey, maxRounds = mode === 'review' ? 4 : 6, startImmediately = true, openView = true } = args
+  const input = await withToolLock(ctx, async () => {
+    const { title, topic, goals, constraints, mode = 'discussion', toolPolicy, workspaceMode, projectName,
+      projectKey, maxRounds = mode === 'review' ? 4 : 6, startImmediately = true } = args
+    check(!Object.keys(args).some(key => /path|root|dir|^project$|^workspace$/i.test(key)),
+      '不能指定工作区路径，请使用项目编号或配置圆桌工作区根目录')
     check(Number.isInteger(maxRounds) && maxRounds >= 1 && maxRounds <= 12, '轮数必须是 1 到 12 之间的整数')
     if (startImmediately) check(!(await readIndex()).activeRoomId, '请先结束当前讨论或总结')
     const text = args.evidence?.trim()
     const evidence = text?.startsWith('[') ? parseToolList(text, '参考材料')
       : text ? [{ label: '参考材料', content: text }] : []
     const seats = toolSeats(args.seats, await loadCatalog(), startImmediately)
-    const room = await createRoom({
-      title, mode, toolPolicy, projectKey, maxRounds, seats, startImmediately,
+    return {
+      title, mode, toolPolicy, workspaceMode, projectName, projectKey, maxRounds, seats, startImmediately,
       brief: { topic, goals, constraints, evidence },
-    })
-    if (startImmediately) await startRound(room, { kind: mode === 'review' ? 'blind_r1' : 'discuss' })
-    await publishRoom(room)
-    if (openView) {
-      await kettu.call('ui.openView', 'roundtable', { roomId: room.id }).catch(() => {})
-      await post(await projectRoom(room, true))
     }
-    return toolRoom(room)
   })
+  const room = await requestRoom(input, null, true)
+  if (args.openView !== false) {
+    await kettu.call('ui.openView', 'roundtable', { roomId: room.id }).catch(() => {})
+    await post(await projectRoom(room, true))
+  }
+  return toolRoom(room)
 }
 
 exports.get_room = async (args, ctx) => {

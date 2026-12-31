@@ -251,7 +251,7 @@
         <div class="dialog-header">
           <div>
             <h2 id="dialog-create-title" class="dialog-title">新建圆桌</h2>
-            <p class="dialog-sub">选一套模板或按需微调，30 秒内开启多 Agent 讨论</p>
+            <p class="dialog-sub">选择模板、讨论工作区和参与讨论的席位</p>
           </div>
           <button id="btn-create-close" type="button" class="btn btn-ghost btn-icon-only" aria-label="关闭弹窗" title="关闭"></button>
         </div>
@@ -294,36 +294,6 @@
               </div>
 
               <div class="field">
-                <span class="field-label">查证范围</span>
-                <div class="segment-group" role="radiogroup" aria-label="查证范围">
-                  <label class="segment-option">
-                    <input type="radio" name="create-policy" value="brief_only" checked />
-                    <span class="segment-card">
-                      <span class="choice-check-badge" aria-hidden="true"></span>
-                      <strong>仅看题面</strong>
-                      <small>不读本地文件，只按题目与材料讨论</small>
-                    </span>
-                  </label>
-                  <label class="segment-option">
-                    <input type="radio" name="create-policy" value="scoped_review" />
-                    <span class="segment-card">
-                      <span class="choice-check-badge" aria-hidden="true"></span>
-                      <strong>绑定项目只读</strong>
-                      <small>仅限所选项目内读文件和搜索</small>
-                    </span>
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            <div class="field-row-2 field-row-align-start">
-              <div id="create-project-wrap" class="field" hidden>
-                <span class="field-label">绑定只读项目 <span class="req">*</span></span>
-                <div id="create-project-picker" class="picker-slot"></div>
-                <span id="create-project-hint" class="field-hint"></span>
-              </div>
-
-              <div class="field">
                 <span class="field-label">建议轮次上限</span>
                 <div id="create-max-rounds-group" class="segmented-bar" role="radiogroup" aria-label="建议轮次上限">
                   <label class="segmented-item">
@@ -341,6 +311,53 @@
                 </div>
               </div>
             </div>
+          </div>
+
+          <div class="form-section">
+            <div class="section-label">讨论工作区</div>
+            <div class="segment-group workspace-options" role="radiogroup" aria-label="讨论工作区">
+              <label class="segment-option">
+                <input type="radio" name="create-workspace" value="none" checked />
+                <span class="segment-card">
+                  <span class="choice-check-badge" aria-hidden="true"></span>
+                  <strong>无项目</strong>
+                  <small>仅看题面与材料，不读本地文件</small>
+                </span>
+              </label>
+              <label class="segment-option">
+                <input type="radio" name="create-workspace" value="existing" />
+                <span class="segment-card">
+                  <span class="choice-check-badge" aria-hidden="true"></span>
+                  <strong>选择存量项目</strong>
+                  <small>在项目内只读查证，不修改原仓库</small>
+                </span>
+              </label>
+              <label class="segment-option">
+                <input type="radio" name="create-workspace" value="new" />
+                <span class="segment-card">
+                  <span class="choice-check-badge" aria-hidden="true"></span>
+                  <strong>新建讨论项目</strong>
+                  <small>新建共享目录，由插件归档题面、材料和公开纪要</small>
+                </span>
+              </label>
+            </div>
+            <div id="create-project-wrap" class="field" hidden>
+              <span class="field-label">只读项目 <span class="req">*</span></span>
+              <div id="create-project-picker" class="picker-slot"></div>
+              <span id="create-project-hint" class="field-hint"></span>
+            </div>
+            <div id="workspace-setup" class="workspace-note" hidden>
+              <span>请在 Kettu 插件设置中选择「圆桌工作区根目录」。设置一次即可复用，项目名默认由第 1 席位生成。</span>
+              <div class="workspace-actions">
+                <button id="workspace-refresh" type="button" class="btn btn-secondary btn-xs">刷新状态</button>
+                <button id="workspace-existing" type="button" class="btn btn-ghost btn-xs">改选存量项目</button>
+              </div>
+            </div>
+            <label id="workspace-configured" class="field" hidden>
+              <span class="field-label">项目显示名（可选）</span>
+              <input id="workspace-name" type="text" maxlength="200" placeholder="留空则由第 1 席位模型自动生成" />
+              <span id="workspace-location" class="field-hint"></span>
+            </label>
           </div>
 
           <!-- Topic & Optional Materials -->
@@ -389,7 +406,16 @@
           <div id="create-form-error" class="form-error" hidden></div>
         </div>
 
-        <div class="dialog-footer">
+        <div id="workspace-pending" class="dialog-footer" role="status" hidden>
+          <span id="workspace-status"></span>
+          <div class="workspace-actions">
+            <button id="workspace-cancel" type="button" class="btn btn-secondary">取消等待</button>
+            <button id="workspace-retry" type="button" class="btn btn-primary">重试确认</button>
+            <button id="workspace-none" type="button" class="btn btn-secondary">改用无项目继续</button>
+            <button id="workspace-edit" type="button" class="btn btn-ghost">返回修改</button>
+          </div>
+        </div>
+        <div id="create-footer" class="dialog-footer">
           <button id="btn-create-cancel" type="button" class="btn btn-ghost">取消</button>
           <div class="dialog-footer-right">
             <button id="btn-create-only" type="button" class="btn btn-secondary">仅创建房间</button>

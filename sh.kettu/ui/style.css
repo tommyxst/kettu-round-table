@@ -2329,6 +2329,40 @@ select {
   gap: 8px;
 }
 
+.workspace-options {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.workspace-note {
+  padding: 12px;
+  font-size: 0.9em;
+  background: var(--rt-bg-subtle);
+  border: 1px solid var(--rt-border-subtle);
+  border-radius: var(--rt-radius-lg);
+}
+
+.workspace-actions,
+#workspace-pending {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.workspace-note .workspace-actions {
+  margin-top: 8px;
+}
+
+#workspace-status,
+#workspace-location {
+  overflow-wrap: anywhere;
+}
+
+#workspace-status {
+  font-size: 0.9em;
+  max-height: 16vh;
+  overflow-y: auto;
+}
+
 .segment-option {
   position: relative;
   cursor: pointer;
@@ -3276,6 +3310,7 @@ select {
   }
 
   .template-grid,
+  .workspace-options,
   .create-templates,
   .field-row-2,
   .seat-row-grid,

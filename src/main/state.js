@@ -1,4 +1,4 @@
-async function saveBrief(id, input, version) {
+function validateBrief(input, version) {
   const evidence = input?.evidence ?? []
   check(Array.isArray(evidence) && evidence.length <= 20, '最多可添加 20 条材料')
   const brief = {
@@ -13,24 +13,39 @@ async function saveBrief(id, input, version) {
     })),
   }
   check(utf8ByteLength(JSON.stringify(brief)) <= 190 * 1024, '议题和材料合计过长，请精简后重试')
-  const snapshotId = await newId(id + '_brief')
-  await save(bodyKey(snapshotId), { brief })
-  return { snapshotId, briefVersion: version }
+  return brief
 }
 
-async function createRoom(input) {
-  const { mode, toolPolicy, seats, maxRounds = 4 } = input
+async function saveBrief(room, brief) {
+  const { id } = room
+  if (room.workspaceMode === 'new') await writeWorkspaceBrief(room, brief)
+  const snapshotId = await newId(id + '_brief')
+  await save(bodyKey(snapshotId), { brief })
+  room.snapshotId = snapshotId
+  room.briefVersion = brief.version
+}
+
+async function prepareRoom(input, catalog) {
+  const { mode, seats, maxRounds = 4 } = input
+  const workspaceMode = input.workspaceMode ?? (input.projectKey || input.toolPolicy === 'scoped_review' ? 'existing' : 'none')
+  check(['none', 'existing', 'new'].includes(workspaceMode), '请选择讨论工作区')
+  check(workspaceMode === 'existing' || !input.projectKey, '只有存量项目可以指定项目编号')
+  const scoped = workspaceMode !== 'none'
+  const toolPolicy = scoped ? 'scoped_review' : 'brief_only'
   check(['discussion', 'review'].includes(mode), '请选择自由讨论或严肃评审')
-  check(['brief_only', 'scoped_review'].includes(toolPolicy), '请选择席位的工具权限')
+  check(input.toolPolicy == null || ['brief_only', 'scoped_review'].includes(input.toolPolicy), '请选择席位的工具权限')
   check(Array.isArray(seats) && seats.length >= 2 && seats.length <= 4, '请设置 2 到 4 个席位')
   check(Number.isSafeInteger(maxRounds) && maxRounds > 0, '轮数必须是正整数')
-  const scoped = toolPolicy === 'scoped_review'
-  const catalog = await loadCatalog()
-  if (input.startImmediately === true) checkLimits(catalog.limits, seats.length, seats.length)
-  const project = scoped && catalog.projects.find(p => p.projectKey === input.projectKey)
-  check(!scoped || project?.projectPath, '请为受限查证选择可用项目')
+  if (input.startImmediately === true) {
+    check(!(await readIndex()).activeRoomId, '请先结束当前讨论')
+    checkLimits(catalog.limits, seats.length, seats.length)
+  }
+  const project = workspaceMode === 'existing' && input.projectKey && catalog.projects.find(p => p.projectKey === input.projectKey)
+  check(workspaceMode !== 'existing' || project?.projectPath, '请为受限查证选择可用项目')
+  const brief = validateBrief(input.brief, 1)
   const room = {
     id: await newId('room'), title: field(input.title, '房间名称', 120), mode, toolPolicy,
+    workspaceMode, workspaceDirName: null, workspaceFiles: [],
     projectKey: project?.projectKey ?? null, projectName: project?.projectName ?? null,
     projectPath: project?.projectPath ?? null, maxRounds, lastRoundNo: 0, createdAt: now(),
     archived: false, attentionCount: 0, activeRound: null,
@@ -51,13 +66,12 @@ async function createRoom(input) {
         seatId: 's' + (i + 1), label: field(s.label, '席位名称', 80), agent, model, effort, role,
         personaPrompt: field(s.personaPrompt, '席位要求', 4000, true) || null,
         sessionId: null, muted: false, mode, lastSettledEndedAt: 0,
-        guardLabel: !scoped ? '仅看题面，禁用工具' : mode === 'read-only' ? '只读模式 + 路径拦截' : '项目内读搜拦截',
+        guardLabel: !scoped ? '仅看题面，禁用工具' : workspaceMode === 'new' ? '新建工作区只读 + 路径拦截'
+          : mode === 'read-only' ? '只读模式 + 路径拦截' : '项目内读搜拦截',
       }
     }),
   }
-  Object.assign(room, await saveBrief(room.id, input.brief, 1))
-  await saveRoom(room)
-  return room
+  return { room, brief }
 }
 
 function seatById(room, id) {

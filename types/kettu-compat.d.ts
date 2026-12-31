@@ -8,4 +8,10 @@ declare global {
   }
 }
 
+declare module '@kettuai/plugin-api' {
+  interface KettuSettings {
+    workspaceRoot: string
+  }
+}
+
 export {}

@@ -12,8 +12,8 @@
       "kettu": ">=0.1.102",
       "title": { "en": "Round Table", "zh-CN": "圆桌讨论室" },
       "description": {
-        "en": "Bring multiple agents into one room for free discussion or blind peer review. Reads and controls only the roundtable seat sessions it creates.",
-        "zh-CN": "把多个不同 Agent 拉进同一个圆桌聊天室，支持自由讨论与盲答互评。仅读取和管理本插件创建的圆桌席位会话。"
+        "en": "Discuss or review with multiple agents. Only manages sessions it creates. New discussion projects store the brief, materials and public minutes.",
+        "zh-CN": "多 Agent 自由讨论与盲答互评。仅管理本插件创建的会话。新建讨论项目可归档题面、材料与公开纪要。"
       },
       "script": "./sh.kettu/main.js",
       "permissions": [
@@ -26,8 +26,18 @@
         "usage.read",
         "system.notify",
         "projects.paths",
+        "projects.add",
+        "files.write",
         "requests.check",
         "background"
+      ],
+      "settings": [
+        {
+          "key": "workspaceRoot",
+          "type": "folder",
+          "title": { "en": "Roundtable workspace root", "zh-CN": "圆桌工作区根目录" },
+          "description": { "en": "Parent folder for new roundtable discussion projects. Existing projects are never modified.", "zh-CN": "新建圆桌讨论项目时用于存放专属目录的根目录；存量项目始终只读不会被修改。" }
+        }
       ],
       "tools": [
         {
@@ -54,7 +64,9 @@
               "constraints": { "type": "string", "description": "讨论需要遵守的条件。" },
               "evidence": { "type": "string", "description": "参考材料的纯文本，或每项含标题 label 和正文 content 的 JSON 数组字符串。" },
               "toolPolicy": { "type": "string", "enum": ["brief_only", "scoped_review"], "description": "默认 brief_only 仅看题面。scoped_review 允许在指定项目内读取和搜索。" },
-              "projectKey": { "type": "string", "description": "选择 scoped_review 时必填，从 list_rooms 的项目列表获取。" },
+              "workspaceMode": { "type": "string", "enum": ["none", "existing", "new"], "description": "无项目、只读存量项目或新建共享讨论项目。省略时根据 projectKey 和 toolPolicy 判断。" },
+              "projectKey": { "type": "string", "description": "existing 必填，从 list_rooms 获取，不能传项目路径。" },
+              "projectName": { "type": "string", "description": "新建讨论项目的显示名，留空由第 1 席位自动生成。" },
               "maxRounds": { "type": "integer", "minimum": 1, "maximum": 12, "description": "最多讨论几轮。自由讨论默认 6 轮，严肃评审默认 4 轮。" },
               "startImmediately": { "type": "boolean", "description": "默认立即开始首轮。设为 false 时只建房。" },
               "openView": { "type": "boolean", "description": "默认请 Kettu 为用户打开圆桌页。设为 false 时不打开。" }

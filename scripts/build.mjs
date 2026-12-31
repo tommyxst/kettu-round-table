@@ -14,6 +14,7 @@ const ORDER = [
   'storage.js',
   'guard.js',
   'prompts.js',
+  'workspace.js',
   'state.js',
   'runtime.js',
   'views.js',

@@ -30,6 +30,7 @@ function isWithinRoot(root, path) {
 }
 
 async function guardTool({ sessionId, request }, before) {
+  if (namingSessions.has(sessionId)) return { deny: '生成项目名称时禁止调用工具' }
   const owner = await ownerOf(sessionId)
   if (!owner) return
   if (owner.toolPolicy === 'brief_only') return { deny: '本席位只能看题面，不能使用工具' }
