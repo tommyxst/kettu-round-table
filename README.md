@@ -12,7 +12,7 @@ A local Kettu plugin that brings 2–4 different AI agents into one room for fre
 
 ![圆桌讨论室主界面预览](./docs/screenshots/room-overview.png)
 
-### 新建圆桌弹窗（模板、模式与查证范围）
+### 新建圆桌弹窗（模板、模式与讨论工作区）
 
 ![新建圆桌弹窗预览](./docs/screenshots/create-room.png)
 
