@@ -41,6 +41,21 @@ A local Kettu plugin that brings 2–4 different AI agents into one room for fre
 
 ---
 
+## 安装方式
+
+### 方式一：从 Kettu Marketplace 直接安装（推荐）
+
+1. 打开 Kettu，进入左侧 **Marketplace**。
+2. 搜索 **`Round Table`** 或 **`@fishking/roundtable`**（圆桌讨论室）。
+3. 点击 **安装** 并确认插件权限即可在左侧栏看到 **「圆桌讨论室」**。
+4. 如需使用「新建讨论项目」功能，可在插件设置页配置一次 **「圆桌工作区根目录」**，后续每次新建讨论项目均可直接复用。
+
+### 方式二：从 GitHub 或本地目录安装（开发者）
+
+- 在 Kettu 扩展安装入口填入仓库地址 `https://github.com/tommyxst/kettu-round-table`，或克隆到本地后从目录加载。
+
+---
+
 ## 30 秒快速上手
 
 1. 在 Kettu 左侧栏点击 **「圆桌讨论室」**（或在命令面板执行「打开圆桌讨论室」）。
@@ -123,10 +138,11 @@ node --check sh.kettu/ui/markdown.js
 
 目录结构一览：
 
-- `plugin.json`：Kettu 插件清单（权限、事件、页面、侧边栏入口与通知类型）
-- `src/main/*.js`：后端核心脚本源码（9 个职责清晰的模块，含 5 个智能体工具，由 `scripts/build.mjs` 按序拼装为 `sh.kettu/main.js`）
+- `plugin.json`：Kettu 插件清单（权限、设置项、事件、页面、侧边栏入口与通知类型）
+- `assets/icon.png`：Kettu Marketplace 插件图标（512 × 512 PNG）
+- `src/main/*.js`：后端核心脚本源码（10 个职责清晰的模块，含 5 个智能体工具，由 `scripts/build.mjs` 按序拼装为 `sh.kettu/main.js`）
 - `sh.kettu/ui/*`：桌面端自定义聊天室页面（纯原生 HTML / CSS / ES Module，无构建步骤、复用 Kettu 原生主题变量与圆角层次、内置 Agent SVG 图标、Agent 下拉框、可搜索模型下拉框与带强度刻度的推理强度下拉框，纯 DOM 渲染 Markdown）
-- `test/roundtable.test.mjs`：基于 `@kettuai/plugin-api/testing` 的全流程单元测试（30 项）
+- `test/roundtable.test.mjs`：基于 `@kettuai/plugin-api/testing` 的全流程单元测试（43 项）
 - `docs/protocol.md`：[前后端通信协议说明](./docs/protocol.md)
 - `docs/screenshots/`：README 界面预览截图
 
