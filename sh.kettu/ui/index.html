@@ -1,0 +1,468 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>圆桌讨论室</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div id="app" class="rt-app" data-right-open="true" data-left-drawer="false" data-right-drawer="false">
+      <!-- Narrow-screen drawer backdrop -->
+      <div id="drawer-backdrop" class="rt-backdrop" hidden></div>
+
+      <!-- Left Column: Room List -->
+      <aside id="sidebar" class="rt-sidebar" aria-label="圆桌列表">
+        <div class="sidebar-top">
+          <div class="sidebar-brand">
+            <span id="brand-icon-slot" class="brand-mark" aria-hidden="true"></span>
+            <h1 class="sidebar-title">圆桌讨论室</h1>
+          </div>
+          <button id="btn-new-room" type="button" class="btn btn-sidebar-new btn-block">
+            <span id="btn-new-room-icon" class="btn-icon-slot" aria-hidden="true"></span>
+            <span>新建圆桌</span>
+          </button>
+        </div>
+
+        <div id="room-list" class="room-list" role="navigation" aria-label="圆桌房间"></div>
+
+        <div class="sidebar-footer">
+          <span id="limits-summary" class="sidebar-limits">正在读取环境…</span>
+          <button id="btn-refresh-catalog" type="button" class="btn btn-ghost btn-xs" title="刷新可用 Agent 与额度">
+            刷新
+          </button>
+        </div>
+      </aside>
+
+      <!-- Center Column: Main Stage -->
+      <main class="rt-stage" aria-label="圆桌主区域">
+        <!-- Empty / Welcome View -->
+        <section id="welcome-view" class="rt-welcome">
+          <div class="welcome-top-mobile">
+            <button id="btn-welcome-menu" type="button" class="btn btn-ghost btn-sm mobile-only">
+              圆桌列表
+            </button>
+          </div>
+          <div class="welcome-inner">
+            <div class="welcome-hero">
+              <h2 class="welcome-heading">把多位 AI 请到同一张圆桌</h2>
+              <p class="welcome-desc">
+                既可以像聊天室一样自由聊思路、随时 @ 追问；也可以开启严肃评审，让各位先独立写下判断，亮牌后再匿名互相挑刺，最后整理出共识、分歧和少数派意见。
+              </p>
+            </div>
+
+            <div id="welcome-templates" class="template-grid"></div>
+
+            <div class="welcome-actions">
+              <button id="btn-welcome-create" type="button" class="btn btn-primary">
+                自定义新建圆桌
+              </button>
+              <span id="welcome-agents-hint" class="welcome-hint"></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Active Room View -->
+        <section id="room-view" class="rt-room" hidden>
+          <!-- Room Top Bar -->
+          <header class="stage-header">
+            <div class="stage-header-left">
+              <button id="btn-toggle-left" type="button" class="btn btn-ghost btn-sm mobile-only" aria-label="打开圆桌列表">
+                列表
+              </button>
+              <div class="stage-title-group">
+                <div class="stage-title-row">
+                  <h2 id="room-title" class="stage-title"></h2>
+                  <span id="room-archived-pill" class="pill pill-muted" hidden>已归档</span>
+                </div>
+                <div id="room-meta" class="stage-meta"></div>
+              </div>
+            </div>
+
+            <div class="stage-header-right">
+              <button id="btn-stop-round-top" type="button" class="btn btn-danger-soft btn-sm" hidden>
+                停止本轮
+              </button>
+              <button id="btn-archive-room" type="button" class="btn btn-ghost btn-sm" hidden>
+                归档房间
+              </button>
+              <button id="btn-delete-room" type="button" class="btn btn-danger-ghost btn-sm" hidden>
+                删除记录
+              </button>
+              <button id="btn-toggle-right" type="button" class="btn btn-ghost btn-sm" aria-expanded="true">
+                <span id="right-toggle-label">席位与规则</span>
+                <span id="right-toggle-dot" class="attention-dot" hidden></span>
+              </button>
+            </div>
+          </header>
+
+          <!-- Collapsible Brief & Reference Materials Bar -->
+          <section id="brief-section" class="brief-section" data-expanded="false" data-editing="false">
+            <div class="brief-summary-bar">
+              <button id="btn-brief-toggle" type="button" class="brief-toggle-btn" aria-expanded="false">
+                <span id="brief-chevron" class="chevron" aria-hidden="true"></span>
+                <span class="brief-label">议题与参考材料</span>
+                <span id="brief-version-badge" class="pill pill-subtle">v1</span>
+                <span id="brief-topic-preview" class="brief-topic-preview"></span>
+                <span id="brief-evidence-count" class="pill pill-subtle" hidden></span>
+              </button>
+              <div class="brief-bar-actions">
+                <button id="btn-brief-edit" type="button" class="btn btn-ghost btn-xs">编辑</button>
+              </div>
+            </div>
+
+            <!-- Read-only Expanded Brief -->
+            <div id="brief-read-body" class="brief-body" hidden></div>
+
+            <!-- Inline Edit Brief Form -->
+            <form id="brief-edit-form" class="brief-edit-form" hidden>
+              <div class="inline-notice">
+                修改并保存后版本号会加 1，更新将在下一轮生效，不会改变已经发出或正在进行中的轮次。
+              </div>
+
+              <label class="field">
+                <span class="field-label">议题与背景 <span class="req">*</span></span>
+                <textarea id="brief-edit-topic" rows="3" maxlength="8000" required placeholder="写清要讨论或评审的问题背景"></textarea>
+              </label>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span class="field-label">期望目标（可选）</span>
+                  <textarea id="brief-edit-goals" rows="2" maxlength="3000" placeholder="希望最终得出什么结论或决策"></textarea>
+                </label>
+                <label class="field">
+                  <span class="field-label">约束与前提（可选）</span>
+                  <textarea id="brief-edit-constraints" rows="2" maxlength="3000" placeholder="例如：不改接口协议、工期两周内等"></textarea>
+                </label>
+              </div>
+
+              <div class="evidence-editor">
+                <div class="evidence-editor-head">
+                  <span class="field-label">参考材料清单（可选）</span>
+                  <button id="btn-brief-add-evidence" type="button" class="btn btn-ghost btn-xs">+ 添加材料</button>
+                </div>
+                <div id="brief-edit-evidence-list" class="evidence-list-editor"></div>
+              </div>
+
+              <div class="brief-edit-footer">
+                <button id="btn-brief-cancel" type="button" class="btn btn-ghost btn-sm">取消</button>
+                <button type="submit" class="btn btn-primary btn-sm">保存更新（下轮生效）</button>
+              </div>
+            </form>
+          </section>
+
+          <!-- Timeline Scroll Area -->
+          <div id="timeline" class="timeline" role="log" aria-live="polite">
+            <div id="timeline-inner" class="timeline-inner"></div>
+          </div>
+
+          <!-- Bottom Input & Stage Control Dock -->
+          <footer id="composer-dock" class="composer-dock">
+            <div class="composer-dock-inner">
+              <!-- Contextual Stage Actions -->
+              <div id="stage-actions" class="stage-actions"></div>
+
+              <!-- Running Round Conflict Prompt -->
+              <div id="interrupt-bar" class="notice-bar notice-warning" hidden>
+                <div class="notice-bar-text">
+                  <strong id="interrupt-bar-title">当前轮次还在进行中</strong>
+                  <span id="interrupt-bar-preview" class="notice-bar-sub"></span>
+                </div>
+                <div class="notice-bar-actions">
+                  <button id="btn-queue-after" type="button" class="btn btn-secondary btn-xs">等本轮结束再问</button>
+                  <button id="btn-interrupt-now" type="button" class="btn btn-danger-soft btn-xs">停掉本轮并改问这个</button>
+                  <button id="btn-interrupt-cancel" type="button" class="btn btn-ghost btn-xs">取消</button>
+                </div>
+              </div>
+
+              <!-- Queued Prompt Banner -->
+              <div id="queued-bar" class="notice-bar notice-info" hidden>
+                <div class="notice-bar-text">
+                  <strong>已排队，等本轮结束后自动发送：</strong>
+                  <span id="queued-bar-preview" class="notice-bar-sub"></span>
+                </div>
+                <div class="notice-bar-actions">
+                  <button id="btn-queued-send-now" type="button" class="btn btn-danger-soft btn-xs">停掉本轮立刻改问</button>
+                  <button id="btn-queued-cancel" type="button" class="btn btn-ghost btn-xs">取消排队</button>
+                </div>
+              </div>
+
+              <!-- Unified Kettu-Native Rounded Composer Box -->
+              <div id="composer-wrap" class="composer-wrap">
+                <textarea
+                  id="composer-input"
+                  class="composer-input"
+                  rows="2"
+                  maxlength="10000"
+                  placeholder="输入问题或追问，支持 @席位名 单独提问（Enter 发送，Shift+Enter 换行）"
+                  aria-label="圆桌提问输入框"
+                ></textarea>
+
+                <div class="composer-toolbar">
+                  <!-- Target Seat Selector Pills -->
+                  <div id="target-bar" class="target-bar">
+                    <span class="target-label">发言</span>
+                    <div id="target-pills" class="target-pills"></div>
+                    <span id="mention-hint" class="mention-hint" hidden></span>
+                  </div>
+
+                  <!-- Blind Toggle + Send Action -->
+                  <div class="composer-side">
+                    <label
+                      id="blind-toggle-wrap"
+                      class="blind-pill-toggle"
+                      hidden
+                      title="开启后本轮各席位互相看不到回答，亮牌后统一公开"
+                    >
+                      <input id="composer-blind-toggle" type="checkbox" />
+                      <span class="blind-pill-box">
+                        <span id="blind-pill-icon" class="btn-icon-slot" aria-hidden="true"></span>
+                        <span>先盲答</span>
+                      </span>
+                    </label>
+                    <button id="btn-send" type="button" class="btn btn-primary composer-send-btn" aria-label="发送问题" title="发送（Enter）">
+                      <span id="btn-send-icon" class="btn-icon-slot" aria-hidden="true"></span>
+                      <span class="composer-send-text">发送</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </footer>
+        </section>
+      </main>
+
+      <!-- Right Column: Seats & Rules Inspector -->
+      <aside id="inspector" class="rt-inspector" aria-label="席位与规则">
+        <div class="inspector-header">
+          <h3 class="inspector-title">席位与规则</h3>
+          <button id="btn-close-right" type="button" class="btn btn-ghost btn-xs" aria-label="收起右侧栏">收起</button>
+        </div>
+        <div id="inspector-body" class="inspector-body"></div>
+      </aside>
+    </div>
+
+    <!-- Toast Container -->
+    <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+    <!-- Dialog 1: Create New Roundtable -->
+    <dialog id="dialog-create" class="rt-dialog rt-dialog-lg" aria-labelledby="dialog-create-title">
+      <form id="create-form" class="dialog-shell" novalidate>
+        <div class="dialog-header">
+          <div>
+            <h2 id="dialog-create-title" class="dialog-title">新建圆桌</h2>
+            <p class="dialog-sub">选一套模板或按需微调，30 秒内开启多 Agent 讨论</p>
+          </div>
+          <button id="btn-create-close" type="button" class="btn btn-ghost btn-icon-only" aria-label="关闭弹窗" title="关闭"></button>
+        </div>
+
+        <div class="dialog-body" id="create-dialog-body">
+          <!-- Templates -->
+          <div class="form-section">
+            <div class="section-label">快捷模板</div>
+            <div id="create-template-pills" class="create-templates"></div>
+          </div>
+
+          <!-- Title & Mode & Scope -->
+          <div class="form-section">
+            <label class="field">
+              <span class="field-label">圆桌标题</span>
+              <input id="create-title" type="text" maxlength="80" placeholder="例如：缓存方案评审（留空将自动取题目前半句）" />
+            </label>
+
+            <div class="field-row-2">
+              <div class="field">
+                <span class="field-label">讨论模式</span>
+                <div class="segment-group" role="radiogroup" aria-label="讨论模式">
+                  <label class="segment-option">
+                    <input type="radio" name="create-mode" value="discussion" />
+                    <span class="segment-card">
+                      <span class="choice-check-badge" aria-hidden="true"></span>
+                      <strong>自由讨论</strong>
+                      <small>并发发言、实时看字、随时插话</small>
+                    </span>
+                  </label>
+                  <label class="segment-option">
+                    <input type="radio" name="create-mode" value="review" checked />
+                    <span class="segment-card">
+                      <span class="choice-check-badge" aria-hidden="true"></span>
+                      <strong>严肃评审</strong>
+                      <small>首轮独立盲答，亮牌后匿名互评</small>
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="field">
+                <span class="field-label">查证范围</span>
+                <div class="segment-group" role="radiogroup" aria-label="查证范围">
+                  <label class="segment-option">
+                    <input type="radio" name="create-policy" value="brief_only" checked />
+                    <span class="segment-card">
+                      <span class="choice-check-badge" aria-hidden="true"></span>
+                      <strong>仅看题面</strong>
+                      <small>不读本地文件，只按题目与材料讨论</small>
+                    </span>
+                  </label>
+                  <label class="segment-option">
+                    <input type="radio" name="create-policy" value="scoped_review" />
+                    <span class="segment-card">
+                      <span class="choice-check-badge" aria-hidden="true"></span>
+                      <strong>绑定项目只读</strong>
+                      <small>仅限所选项目内读文件和搜索</small>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div class="field-row-2 field-row-align-start">
+              <div id="create-project-wrap" class="field" hidden>
+                <span class="field-label">绑定只读项目 <span class="req">*</span></span>
+                <div id="create-project-picker" class="picker-slot"></div>
+                <span id="create-project-hint" class="field-hint"></span>
+              </div>
+
+              <div class="field">
+                <span class="field-label">建议轮次上限</span>
+                <div id="create-max-rounds-group" class="segmented-bar" role="radiogroup" aria-label="建议轮次上限">
+                  <label class="segmented-item">
+                    <input type="radio" name="create-max-rounds" value="2" />
+                    <span>2 轮 · 快速</span>
+                  </label>
+                  <label class="segmented-item">
+                    <input type="radio" name="create-max-rounds" value="4" checked />
+                    <span>4 轮 · 标准</span>
+                  </label>
+                  <label class="segmented-item">
+                    <input type="radio" name="create-max-rounds" value="6" />
+                    <span>6 轮 · 深度</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Topic & Optional Materials -->
+          <div class="form-section">
+            <label class="field">
+              <span class="field-label">讨论题目与背景 <span class="req">*</span></span>
+              <textarea id="create-topic" rows="4" maxlength="8000" required placeholder="把你想讨论的问题、背景和纠结点写在这里…"></textarea>
+            </label>
+
+            <details id="create-brief-extra" class="extra-details">
+              <summary class="extra-summary">补充目标、约束条件或参考材料（可选）</summary>
+              <div class="extra-details-body">
+                <div class="field-row-2">
+                  <label class="field">
+                    <span class="field-label">期望目标</span>
+                    <textarea id="create-goals" rows="2" maxlength="3000" placeholder="希望本次圆桌产出的具体结果"></textarea>
+                  </label>
+                  <label class="field">
+                    <span class="field-label">硬性约束</span>
+                    <textarea id="create-constraints" rows="2" maxlength="3000" placeholder="不可违反的前提或限制条件"></textarea>
+                  </label>
+                </div>
+                <div class="evidence-editor">
+                  <div class="evidence-editor-head">
+                    <span class="field-label">参考材料</span>
+                    <button id="btn-create-add-evidence" type="button" class="btn btn-ghost btn-xs">+ 添加一条材料</button>
+                  </div>
+                  <div id="create-evidence-list" class="evidence-list-editor"></div>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <!-- Seats Builder -->
+          <div class="form-section">
+            <div class="section-head-row">
+              <div class="section-head-meta">
+                <span class="section-label">圆桌席位（2–4 位）</span>
+                <span id="create-seats-limit-hint" class="field-hint"></span>
+              </div>
+              <button id="btn-add-seat" type="button" class="btn btn-secondary btn-xs">+ 添加席位</button>
+            </div>
+            <div id="create-seats-list" class="create-seats-list"></div>
+          </div>
+
+          <div id="create-form-error" class="form-error" hidden></div>
+        </div>
+
+        <div class="dialog-footer">
+          <button id="btn-create-cancel" type="button" class="btn btn-ghost">取消</button>
+          <div class="dialog-footer-right">
+            <button id="btn-create-only" type="button" class="btn btn-secondary">仅创建房间</button>
+            <button id="btn-create-start" type="submit" class="btn btn-primary">创建并直接开始第 1 轮</button>
+          </div>
+        </div>
+      </form>
+      <!-- Top-layer Popover Portal inside <dialog> so dropdowns are never clipped by overflow -->
+      <div id="create-popover-host" class="popover-host" hidden></div>
+    </dialog>
+
+    <!-- Dialog 2: Choose Chair for 5-Part Synthesis -->
+    <dialog id="dialog-synthesize" class="rt-dialog rt-dialog-sm" aria-labelledby="dialog-synth-title">
+      <form id="synth-form" class="dialog-shell" novalidate>
+        <div class="dialog-header">
+          <div>
+            <h2 id="dialog-synth-title" class="dialog-title">生成五段式总结</h2>
+            <p id="dialog-synth-sub" class="dialog-sub">选择一位空闲席位整理共识、分歧、少数派意见、证据缺口和待拍板清单</p>
+          </div>
+          <button id="btn-synth-close" type="button" class="btn btn-ghost btn-icon-only" aria-label="关闭弹窗" title="关闭"></button>
+        </div>
+        <div class="dialog-body">
+          <div id="synth-seat-list" class="choice-list"></div>
+          <div id="synth-error" class="form-error" hidden></div>
+        </div>
+        <div class="dialog-footer">
+          <button id="btn-synth-cancel" type="button" class="btn btn-ghost">取消</button>
+          <button id="btn-synth-submit" type="submit" class="btn btn-primary">开始生成总结</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Dialog 3: Archive Room -->
+    <dialog id="dialog-archive" class="rt-dialog rt-dialog-sm" aria-labelledby="dialog-archive-title">
+      <form id="archive-form" class="dialog-shell" novalidate>
+        <div class="dialog-header">
+          <h2 id="dialog-archive-title" class="dialog-title">归档圆桌</h2>
+          <button id="btn-archive-close" type="button" class="btn btn-ghost btn-icon-only" aria-label="关闭弹窗" title="关闭"></button>
+        </div>
+        <div class="dialog-body">
+          <p id="archive-desc" class="confirm-text">归档后该圆桌会移入左侧「已归档」列表，讨论记录仍可随时查看。</p>
+          <label class="checkbox-card">
+            <input id="archive-sessions-check" type="checkbox" checked />
+            <span>
+              <strong>同时归档本圆桌创建的席位会话</strong>
+              <small>仅归档本插件为此房间新建的会话，绝不影响你的其他会话。</small>
+            </span>
+          </label>
+        </div>
+        <div class="dialog-footer">
+          <button id="btn-archive-cancel" type="button" class="btn btn-ghost">取消</button>
+          <button type="submit" class="btn btn-primary">确认归档</button>
+        </div>
+      </form>
+    </dialog>
+
+    <!-- Dialog 4: Reusable Confirm Dialog -->
+    <dialog id="dialog-confirm" class="rt-dialog rt-dialog-sm" aria-labelledby="dialog-confirm-title">
+      <form id="confirm-form" class="dialog-shell" novalidate>
+        <div class="dialog-header">
+          <h2 id="dialog-confirm-title" class="dialog-title">确认操作</h2>
+          <button id="btn-confirm-close" type="button" class="btn btn-ghost btn-icon-only" aria-label="关闭弹窗" title="关闭"></button>
+        </div>
+        <div class="dialog-body">
+          <p id="confirm-message" class="confirm-text"></p>
+        </div>
+        <div class="dialog-footer">
+          <button id="btn-confirm-cancel" type="button" class="btn btn-ghost">取消</button>
+          <button id="btn-confirm-ok" type="submit" class="btn btn-primary">确认</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

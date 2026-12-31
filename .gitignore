@@ -1,0 +1,10 @@
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+
+# Local design notes and historical verification drafts
+docs/01-product-and-architecture.md
+docs/02-technical-specification.md
+docs/03-codex-review-and-exit-gate.md
+docs/04-phase0-verify-report.md

@@ -1,0 +1,167 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "roundtable",
+  "displayName": "圆桌讨论室",
+  "version": "0.1.0",
+  "description": "Local multi-agent roundtable room for free discussion and blind peer review with live streaming and clear permission boundaries.",
+  "category": "productivity",
+  "extensions": {
+    "sh.kettu": {
+      "format": 1,
+      "api": 1,
+      "kettu": ">=0.1.102",
+      "title": { "en": "Round Table", "zh-CN": "圆桌讨论室" },
+      "description": {
+        "en": "Bring multiple agents into one room for free discussion or blind peer review. Reads and controls only the roundtable seat sessions it creates.",
+        "zh-CN": "把多个不同 Agent 拉进同一个圆桌聊天室，支持自由讨论与盲答互评。仅读取和管理本插件创建的圆桌席位会话。"
+      },
+      "script": "./sh.kettu/main.js",
+      "permissions": [
+        "tools",
+        "workspace.read",
+        "sessions.summary",
+        "sessions.content",
+        "sessions.start",
+        "sessions.control",
+        "usage.read",
+        "system.notify",
+        "projects.paths",
+        "requests.check",
+        "background"
+      ],
+      "tools": [
+        {
+          "name": "list_rooms",
+          "description": "列出圆桌房间和正在运行的房间编号。建房前可一并查看本机的智能体、项目和并发额度。",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "includeCatalog": { "type": "boolean", "description": "是否附带目录，每个智能体最多列出 8 个模型。默认不附带。" }
+            }
+          }
+        },
+        {
+          "name": "create_room",
+          "description": "创建圆桌，默认打开圆桌页并开始首轮。返回房间编号、状态和席位信息。用 get_room 查看后续回复。",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "title": { "type": "string", "description": "房间名称，最多 120 个字符。" },
+              "topic": { "type": "string", "description": "请各席位讨论或评审的问题。" },
+              "mode": { "type": "string", "enum": ["discussion", "review"], "description": "默认 discussion 自由讨论。review 为严肃评审，首轮盲答。" },
+              "seats": { "type": "string", "description": "指定 2 到 4 席。用分号或换行分隔 agent[:model[:effort[:personaPrompt]]]，也可传 JSON 数组字符串，每项含 agent，可选 model、effort、label、personaPrompt。省略时自动选 2 到 3 个就绪的智能体。" },
+              "goals": { "type": "string", "description": "讨论希望达成的目标。" },
+              "constraints": { "type": "string", "description": "讨论需要遵守的条件。" },
+              "evidence": { "type": "string", "description": "参考材料的纯文本，或每项含标题 label 和正文 content 的 JSON 数组字符串。" },
+              "toolPolicy": { "type": "string", "enum": ["brief_only", "scoped_review"], "description": "默认 brief_only 仅看题面。scoped_review 允许在指定项目内读取和搜索。" },
+              "projectKey": { "type": "string", "description": "选择 scoped_review 时必填，从 list_rooms 的项目列表获取。" },
+              "maxRounds": { "type": "integer", "minimum": 1, "maximum": 12, "description": "最多讨论几轮。自由讨论默认 6 轮，严肃评审默认 4 轮。" },
+              "startImmediately": { "type": "boolean", "description": "默认立即开始首轮。设为 false 时只建房。" },
+              "openView": { "type": "boolean", "description": "默认请 Kettu 为用户打开圆桌页。设为 false 时不打开。" }
+            },
+            "required": ["title", "topic"]
+          }
+        },
+        {
+          "name": "get_room",
+          "description": "查看圆桌进度、各席已公开的回复和五段式总结。盲答亮牌前仅显示进度。",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "roomId": { "type": "string", "description": "房间编号。" },
+              "roundNo": { "type": "integer", "minimum": 1, "description": "只看指定轮次，省略时查看全部轮次。" },
+              "includeFullText": { "type": "boolean", "description": "是否附带已公开的回复和总结正文，每条最多 12000 个字符。默认不附带。" }
+            },
+            "required": ["roomId"]
+          }
+        },
+        {
+          "name": "send_followup",
+          "description": "向已有圆桌发起下一轮追问或匿名交叉质疑。派发后返回房间状态和轮次，用 get_room 查看结果。",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "roomId": { "type": "string", "description": "房间编号。" },
+              "prompt": { "type": "string", "description": "本轮问题，普通追问时必填。" },
+              "kind": { "type": "string", "enum": ["discuss", "cross_exam"], "description": "默认 discuss 普通追问。cross_exam 对上一轮已公开的回复进行匿名交叉质疑。" },
+              "targetSeats": { "type": "string", "description": "席位编号或名称，用逗号或分号分隔。省略时发给所有未静音的席位。" },
+              "blind": { "type": "boolean", "description": "本轮是否盲答，默认公开回复。" },
+              "interruptRunning": { "type": "boolean", "description": "是否先停止本房间正在进行的讨论或总结，默认不打断。" }
+            },
+            "required": ["roomId"]
+          }
+        },
+        {
+          "name": "finish_round",
+          "description": "请一席生成五段式总结、提前亮牌、停止任务或归档房间。返回操作后的房间状态。",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "roomId": { "type": "string", "description": "房间编号。" },
+              "action": { "type": "string", "enum": ["synthesize", "reveal", "stop", "archive"], "description": "synthesize 开始总结。reveal 停止未完成的席位并公开已有回复。stop 停止任务，保留盲答隐藏状态。archive 归档空闲房间。" },
+              "chairSeat": { "type": "string", "description": "负责总结的席位编号或名称。省略时选择首个空闲席位。" },
+              "roundNo": { "type": "integer", "minimum": 1, "description": "操作的轮次。默认选择正在运行的轮次，空闲时选最新一轮。" },
+              "archiveSessions": { "type": "boolean", "description": "归档房间时是否同时归档席位会话，默认保留会话。" }
+            },
+            "required": ["roomId", "action"]
+          }
+        }
+      ],
+      "events": [
+        "workspace.changed",
+        "session.activityChanged",
+        "session.turnEnded",
+        "session.needsUser",
+        "session.archived",
+        "session.output",
+        "session.beforeTool",
+        "session.permissionRequested"
+      ],
+      "views": [
+        {
+          "id": "roundtable",
+          "kind": "custom",
+          "title": { "en": "Round Table", "zh-CN": "圆桌讨论室" },
+          "icon": "comment",
+          "entry": "./sh.kettu/ui/index.html",
+          "fallback": "roundtable-fallback"
+        },
+        {
+          "id": "roundtable-fallback",
+          "kind": "page",
+          "title": { "en": "Round Table", "zh-CN": "圆桌讨论室" },
+          "icon": "comment"
+        }
+      ],
+      "slots": [
+        {
+          "slot": "sidebar.page",
+          "id": "roundtable-page",
+          "title": { "en": "Round Table", "zh-CN": "圆桌讨论室" },
+          "icon": "comment",
+          "view": "roundtable"
+        },
+        {
+          "slot": "notice.kind",
+          "id": "round-ready",
+          "title": { "en": "Round completed", "zh-CN": "圆桌轮次完成" },
+          "description": { "en": "All seats replied or the round was revealed.", "zh-CN": "本轮席位已全部回复或已亮牌。" }
+        },
+        {
+          "slot": "notice.kind",
+          "id": "seat-needs-user",
+          "title": { "en": "Seat needs attention", "zh-CN": "席位需要处理" },
+          "description": { "en": "A roundtable seat is waiting for confirmation or hit an error.", "zh-CN": "某个圆桌席位正在等待你确认或发生错误。" }
+        }
+      ],
+      "actions": [
+        {
+          "id": "open-roundtable",
+          "title": { "en": "Open Round Table", "zh-CN": "打开圆桌讨论室" },
+          "description": { "en": "Open the multi-agent roundtable room", "zh-CN": "打开多 Agent 圆桌讨论室" },
+          "icon": "comment"
+        }
+      ]
+    }
+  }
+}
