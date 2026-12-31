@@ -3,7 +3,7 @@
   "name": "roundtable",
   "displayName": "圆桌讨论室",
   "version": "0.1.0",
-  "description": "Local multi-agent roundtable room for free discussion and blind peer review with live streaming and clear permission boundaries.",
+  "description": "Multi-agent discussion, blind review & shared workspaces.",
   "category": "productivity",
   "extensions": {
     "sh.kettu": {
@@ -12,8 +12,8 @@
       "kettu": ">=0.1.102",
       "title": { "en": "Round Table", "zh-CN": "圆桌讨论室" },
       "description": {
-        "en": "Discuss or review with multiple agents. Only manages sessions it creates. New discussion projects store the brief, materials and public minutes.",
-        "zh-CN": "多 Agent 自由讨论与盲答互评。仅管理本插件创建的会话。新建讨论项目可归档题面、材料与公开纪要。"
+        "en": "Multi-agent discussion, blind review & shared workspaces.",
+        "zh-CN": "多 Agent 圆桌讨论与盲答互评，支持共享讨论工作区。"
       },
       "script": "./sh.kettu/main.js",
       "permissions": [
