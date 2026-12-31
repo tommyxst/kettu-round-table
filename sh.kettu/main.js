@@ -390,8 +390,8 @@ async function publicBody(bodyId) {
 // ===== src/main/runtime.js =====
 function parseAgentLines(text) {
   const agents = []
-  for (const line of text.split(/^Roles:/m)[0].split('\n')) {
-    const header = line.match(/^([\w.~-]+): (.+?) \(.+?\), (\w+)/)
+  for (const line of String(text || '').split(/^Roles:/m)[0].split('\n')) {
+    const header = line.match(/^([^\s,;]+?): (.+?)(?: \(([^)]+)\))?, (\w+)/)
     if (!header) continue
     // 档位和服务等级也含逗号、分号，先把整个方括号作为一项处理。
     const section = name => line.match(new RegExp('; ' + name + ' (.*?)(?=; (?:modes|models|efforts|limits|service_tiers) |$)'))?.[1] ?? ''
@@ -402,7 +402,10 @@ function parseAgentLines(text) {
     }
     const limits = [...section('limits').matchAll(/(?:^|\), )([^()]+?) (\d+(?:\.\d+)?)% left/g)]
       .map(m => ({ window: m[1], remaining_percent: Number(m[2]) }))
-    agents.push({ id: header[1], name: header[2], status: header[3], modes: split(section('modes')), models, limits })
+    agents.push({
+      id: header[1], name: header[2], harnessName: header[3] ?? null, status: header[4],
+      modes: split(section('modes')), models, limits,
+    })
   }
   return agents
 }
@@ -414,8 +417,8 @@ async function loadCatalog() {
     kettu.call('tools.call', 'list_agents', { limits: true }),
   ])
   /** @type {any} */
-  const data = result.data
-  const details = Array.isArray(data) ? data : data?.agents ?? parseAgentLines(result.text)
+  const data = result?.data
+  const details = Array.isArray(data) ? data : data?.agents ?? parseAgentLines(result?.text)
   const all = new Map(agents.map(a => [a.id, a]))
   for (const a of details) if (!all.has(a.id)) all.set(a.id, a)
   return {
@@ -423,13 +426,17 @@ async function loadCatalog() {
     projects: projects.filter(p => !p.archived && !p.missing).map(({ projectKey, projectName, projectPath }) =>
       ({ projectKey, projectName, projectPath })),
     roles: roles.map(({ name, title }) => ({ name, title })),
-    agents: [...all.values()].map(({ id, name, state }) => {
+    agents: [...all.values()].map(item => {
+      const { id, name, state } = item
       const a = details.find(d => d.id === id) ?? {}
-      const windows = accounts.filter(c => c.agentId === id).flatMap(c => c.windows)
-        .filter(w => w.remainingPercent != null)
+      const matchedAccounts = accounts.filter(c => c.agentId === id)
+      const windows = matchedAccounts.flatMap(c => c.windows).filter(w => w.remainingPercent != null)
       const quotas = windows.length ? windows : a.limits ?? []
       return {
-        id, name, state: state ?? a.status,
+        id, name: name ?? a.name ?? id, state: state ?? a.status,
+        harness: item.harness ?? a.harness ?? a.harnessId ?? matchedAccounts[0]?.harnessId ?? null,
+        harnessName: a.harnessName ?? null,
+        isDefault: Boolean(item.default ?? a.default),
         modes: (a.modes ?? []).map(m => m.id ?? m),
         models: (a.models ?? []).map(m => ({
           id: m.id ?? m, label: m.label ?? m.name ?? m.id ?? m, efforts: m.efforts ?? a.efforts ?? [],

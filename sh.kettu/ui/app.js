@@ -101,17 +101,25 @@ const OUTCOME_LABELS = {
   stopped: { text: '已停止', cls: 'pill-muted' },
 }
 
-const EFFORT_LABELS = {
-  off: '关',
-  none: '无',
-  minimal: '极低',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '极高',
-  max: '最大',
-  ultra: '极致',
-  persistent: '持久',
+const AGENT_STATE_META = {
+  ready: { label: '已就绪', tone: 'success', hint: '' },
+  needs_sign_in: { label: '待登录', tone: 'warning', hint: '当前尚未登录，请在 Kettu 设置中完成登录后使用，或切换其他已就绪 Agent。' },
+  installing: { label: '安装中', tone: 'warning', hint: '当前正在安装，完成后刷新环境即可使用。' },
+  not_installed: { label: '未安装', tone: 'muted', hint: '当前尚未安装，请在 Kettu 设置中安装后再启用，或切换其他已就绪 Agent。' },
+  failed: { label: '异常', tone: 'danger', hint: '当前状态异常，请在 Kettu 设置中排查或切换其他已就绪 Agent。' },
+}
+
+const EFFORT_META = {
+  off: { label: '关闭', desc: '关闭深度思考' },
+  none: { label: '无', desc: '不做额外推理' },
+  minimal: { label: '极低', desc: '最快响应，极简思考' },
+  low: { label: '低', desc: '快速响应，轻量思考' },
+  medium: { label: '中', desc: '速度与深度均衡' },
+  high: { label: '高', desc: '深入分析，推荐默认' },
+  xhigh: { label: '极高', desc: '更充分推理，适合难题' },
+  max: { label: '最大', desc: '高预算深度推理' },
+  ultra: { label: '极致', desc: '接近上限的深度推演' },
+  persistent: { label: '持久', desc: '长时持续推理，适合攻坚' },
 }
 
 const PROVIDER_DISPLAY_NAMES = {
@@ -148,19 +156,22 @@ function svgNode(tag, attrs = {}) {
   return node
 }
 
-function normalizeAgentKind(agentId) {
-  const raw = String(agentId || '').trim().toLowerCase()
-  if (!raw) return 'unknown'
-  if (raw === 'antigravity' || raw.includes('antigravity') || raw.includes('gemini')) return 'antigravity'
-  if (raw === 'codex' || raw.includes('codex') || raw.includes('openai')) return 'codex'
-  if (raw === 'pi' || raw.startsWith('pi-') || raw.startsWith('pi_')) return 'pi'
-  if (raw === 'claude-code' || raw.includes('claude') || raw.includes('anthropic')) return 'claude-code'
-  if (raw === 'copilot' || raw.includes('copilot')) return 'copilot'
+function normalizeAgentKind(agentId, harness = null) {
+  for (const candidate of [harness, agentId]) {
+    const raw = String(candidate || '').trim().toLowerCase()
+    if (!raw) continue
+    if (raw === 'antigravity' || raw.includes('antigravity') || raw.includes('gemini')) return 'antigravity'
+    if (raw === 'codex' || raw.includes('codex') || raw.includes('openai')) return 'codex'
+    if (raw === 'pi' || raw.startsWith('pi-') || raw.startsWith('pi_') || raw.startsWith('pi~')) return 'pi'
+    if (raw === 'claude-code' || raw.includes('claude') || raw.includes('anthropic')) return 'claude-code'
+    if (raw === 'copilot' || raw.includes('copilot')) return 'copilot'
+  }
   return 'unknown'
 }
 
-function createAgentIcon(agentId, size = 16) {
-  const kind = normalizeAgentKind(agentId)
+function createAgentIcon(agentId, size = 16, harness = null) {
+  const resolvedHarness = harness ?? getAgentInfo(agentId)?.harness ?? null
+  const kind = normalizeAgentKind(agentId, resolvedHarness)
   const svg = svgNode('svg', {
     width: size,
     height: size,
@@ -456,9 +467,115 @@ function createUiIcon(name, size = 14) {
   return svg
 }
 
+function getAgentStateMeta(agentState) {
+  const key = String(agentState || '').trim().toLowerCase()
+  if (!key || key === 'ready') return AGENT_STATE_META.ready
+  return AGENT_STATE_META[key] || {
+    label: String(agentState),
+    tone: 'muted',
+    hint: `当前状态为「${agentState}」，请在 Kettu 设置中检查或切换其他已就绪 Agent。`,
+  }
+}
+
+function getAgentHarnessLabel(agentObj) {
+  const raw = String(agentObj?.harnessName || agentObj?.harness || '').trim()
+  if (!raw) return ''
+  const name = String(agentObj?.name || '').trim()
+  const id = String(agentObj?.id || '').trim()
+  if (raw.toLowerCase() === name.toLowerCase() || raw.toLowerCase() === id.toLowerCase()) return ''
+  return raw
+}
+
 function formatEffortLabel(effort) {
   const key = String(effort || '').trim().toLowerCase()
-  return EFFORT_LABELS[key] || effort || '默认'
+  return EFFORT_META[key]?.label || effort || '默认'
+}
+
+function formatEffortDesc(effort) {
+  const key = String(effort || '').trim().toLowerCase()
+  return EFFORT_META[key]?.desc || ''
+}
+
+function computeEffortLevel(effort, efforts = []) {
+  const key = String(effort || '').trim().toLowerCase()
+  if (!key || key === 'off' || key === 'none') return 0
+  const ranked = (Array.isArray(efforts) ? efforts : []).filter((e) => {
+    const k = String(e || '').trim().toLowerCase()
+    return k && k !== 'off' && k !== 'none'
+  })
+  const idx = ranked.indexOf(effort)
+  if (idx < 0) return 2
+  if (ranked.length <= 1) return 3
+  return Math.max(1, Math.min(4, Math.ceil(((idx + 1) / ranked.length) * 4)))
+}
+
+function createEffortIcon(effort, efforts = [], size = 14) {
+  const level = computeEffortLevel(effort, efforts)
+  const svg = svgNode('svg', {
+    width: size,
+    height: size,
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+    class: 'ui-svg-icon effort-meter-icon',
+    'data-level': String(level),
+  })
+  const bars = [
+    [1.8, 10.6, 2.3, 3.6],
+    [5.2, 8.2, 2.3, 6.0],
+    [8.6, 5.5, 2.3, 8.7],
+    [12.0, 2.8, 2.3, 11.4],
+  ]
+  bars.forEach(([x, y, width, height], idx) => {
+    svg.append(
+      svgNode('rect', {
+        x,
+        y,
+        width,
+        height,
+        rx: '1.1',
+        fill: 'currentColor',
+        opacity: idx < level ? '1' : '0.24',
+      }),
+    )
+  })
+  return svg
+}
+
+function buildAgentPickerOptions(agents) {
+  const list = Array.isArray(agents) ? agents : []
+  const ready = list.filter((a) => !a.state || a.state === 'ready')
+  const unavailable = list.filter((a) => a.state && a.state !== 'ready')
+  const hasBothGroups = ready.length > 0 && unavailable.length > 0
+
+  const toOption = (a, group) => {
+    const isReady = !a.state || a.state === 'ready'
+    const stateMeta = getAgentStateMeta(a.state)
+    const harnessLabel = getAgentHarnessLabel(a)
+    const subParts = []
+    if (harnessLabel) subParts.push(`Harness: ${harnessLabel}`)
+    if (a.id && a.id.toLowerCase() !== String(a.name || '').toLowerCase()) subParts.push(a.id)
+    if (isReady && Array.isArray(a.models) && a.models.length > 0) subParts.push(`${a.models.length} 个模型`)
+    if (!isReady && subParts.length === 0 && a.id) subParts.push(a.id)
+
+    return {
+      value: a.id,
+      label: a.name || a.id,
+      sub: subParts.join(' · '),
+      subPlain: true,
+      badge: !isReady ? stateMeta.label : a.isDefault ? '默认' : '',
+      badgeTone: !isReady ? stateMeta.tone : 'muted',
+      dimmed: !isReady,
+      group,
+      renderIcon: () => createAgentIcon(a.id, 15, a.harness),
+      searchText: `${a.name || ''} ${a.id || ''} ${a.harness || ''} ${a.harnessName || ''} ${stateMeta.label} ${a.state || ''}`.toLowerCase(),
+    }
+  }
+
+  return [
+    ...ready.map((a) => toOption(a, hasBothGroups ? '已就绪' : '本机已接入 Agent / Harness')),
+    ...unavailable.map((a) => toOption(a, hasBothGroups ? '暂不可用（需在 Kettu 中配置）' : '本机已接入 Agent / Harness')),
+  ]
 }
 
 function formatProviderName(rawProvider) {
@@ -1070,7 +1187,7 @@ function closeActivePopover(restoreFocus = false) {
   }
 }
 
-function positionPopoverPanel(triggerEl, panelEl, minWidth = 280) {
+function positionPopoverPanel(triggerEl, panelEl, minWidth = 280, align = 'left') {
   if (!triggerEl || !triggerEl.isConnected || !panelEl) return false
   const rect = triggerEl.getBoundingClientRect()
   if (rect.width === 0 && rect.height === 0) return false
@@ -1085,7 +1202,8 @@ function positionPopoverPanel(triggerEl, panelEl, minWidth = 280) {
   const vh = window.innerHeight
   const margin = 12
   const width = Math.min(Math.max(rect.width, minWidth), vw - margin * 2)
-  const left = Math.min(Math.max(margin, rect.left), vw - width - margin)
+  const rawLeft = align === 'right' ? rect.right - width : rect.left
+  const left = Math.min(Math.max(margin, rawLeft), vw - width - margin)
 
   const dlgRect = el.dialogCreate?.getBoundingClientRect()
   const spaceBelow = vh - rect.bottom - margin
@@ -1097,12 +1215,12 @@ function positionPopoverPanel(triggerEl, panelEl, minWidth = 280) {
   panelEl.style.left = `${Math.round(left)}px`
 
   if (openUpward) {
-    const maxH = Math.max(160, Math.min(360, spaceAbove - 6))
+    const maxH = Math.max(160, Math.min(396, spaceAbove - 6))
     panelEl.style.top = 'auto'
     panelEl.style.bottom = `${Math.round(vh - rect.top + 6)}px`
     panelEl.style.maxHeight = `${Math.round(maxH)}px`
   } else {
-    const maxH = Math.max(160, Math.min(360, spaceBelow - 6))
+    const maxH = Math.max(160, Math.min(396, spaceBelow - 6))
     panelEl.style.bottom = 'auto'
     panelEl.style.top = `${Math.round(rect.bottom + 6)}px`
     panelEl.style.maxHeight = `${Math.round(maxH)}px`
@@ -1119,6 +1237,7 @@ function openPopoverPicker({
   searchPlaceholder = '搜索…',
   emptyText = '暂无匹配项',
   minWidth = 300,
+  align = 'left',
   onSelect,
 }) {
   // Toggle closed if clicking the same active trigger
@@ -1235,22 +1354,33 @@ function openPopoverPicker({
         btn.dataset.selected = String(isSelected)
         btn.dataset.highlighted = String(flatIdx === highlightedIdx)
         btn.dataset.flatIdx = String(flatIdx)
+        if (opt.dimmed) btn.dataset.dimmed = 'true'
+
+        const left = makeEl('div', 'popover-option-left')
+        if (typeof opt.renderIcon === 'function') {
+          const iconSlot = makeEl('span', 'popover-option-icon')
+          iconSlot.append(opt.renderIcon())
+          left.append(iconSlot)
+        }
 
         const main = makeEl('div', 'popover-option-main')
         main.append(makeEl('span', 'popover-option-label', opt.label))
         if (opt.sub) {
-          main.append(makeEl('span', 'popover-option-sub', opt.sub))
+          main.append(makeEl('span', opt.subPlain ? 'popover-option-sub is-plain' : 'popover-option-sub', opt.sub))
         }
+        left.append(main)
 
         const right = makeEl('div', 'popover-option-right')
         if (opt.badge) {
-          right.append(makeEl('span', 'popover-option-badge', opt.badge))
+          const badgeEl = makeEl('span', 'popover-option-badge', opt.badge)
+          if (opt.badgeTone) badgeEl.dataset.tone = opt.badgeTone
+          right.append(badgeEl)
         }
         const checkSlot = makeEl('span', 'popover-option-check')
         if (isSelected) checkSlot.append(createUiIcon('check', 13))
         right.append(checkSlot)
 
-        btn.append(main, right)
+        btn.append(left, right)
         btn.addEventListener('mouseenter', () => {
           highlightedIdx = flatIdx
           syncHighlight()
@@ -1320,7 +1450,7 @@ function openPopoverPicker({
   }
 
   const handleReposition = () => {
-    if (!positionPopoverPanel(triggerEl, panel, minWidth)) {
+    if (!positionPopoverPanel(triggerEl, panel, minWidth, align)) {
       closeActivePopover(false)
     }
   }
@@ -1335,7 +1465,7 @@ function openPopoverPicker({
   triggerEl.setAttribute('aria-expanded', 'true')
 
   renderList(true)
-  positionPopoverPanel(triggerEl, panel, minWidth)
+  positionPopoverPanel(triggerEl, panel, minWidth, align)
 
   el.createDialogBody?.addEventListener('scroll', handleReposition, { passive: true })
   window.addEventListener('resize', handleReposition)
@@ -3065,8 +3195,12 @@ function renderCreateSeats() {
   const frag = document.createDocumentFragment()
   state.createSeats.forEach((seat, idx) => {
     const card = makeEl('div', 'seat-row-card')
-    const agentObj = agents.find((a) => a.id === seat.agent) || agents[0] || null
-    if (!seat.agent && agentObj) seat.agent = agentObj.id
+    const matchedAgent = agents.find((a) => a.id === seat.agent) || null
+    const fallbackAgent = agents.find((a) => !a.state || a.state === 'ready') || agents[0] || null
+    const agentObj = matchedAgent || fallbackAgent
+    if (agentObj && seat.agent !== agentObj.id) {
+      seat.agent = agentObj.id
+    }
 
     const models = agentObj?.models || []
     if (models.length > 0 && !models.some((m) => m.id === seat.model)) {
@@ -3086,7 +3220,7 @@ function renderCreateSeats() {
     // Header: Seat N + concise ellipsis quota pill + remove button
     const head = makeEl('div', 'seat-row-head')
     const titleWrap = makeEl('div', 'seat-row-title-wrap')
-    titleWrap.append(createAgentIcon(seat.agent, 15), makeEl('span', 'seat-row-num', `席位 ${idx + 1}`))
+    titleWrap.append(createAgentIcon(seat.agent, 15, agentObj?.harness), makeEl('span', 'seat-row-num', `席位 ${idx + 1}`))
 
     const headRight = makeEl('div', 'seat-row-head-right')
     if (agentObj?.limitsSummary) {
@@ -3107,60 +3241,79 @@ function renderCreateSeats() {
     head.append(titleWrap, headRight)
     card.append(head)
 
-    // Block A: Agent horizontal pill group with SVG icons
+    // Block A: Unified 3-column row — Agent / Harness + Model + Reasoning Effort
+    const configRow = makeEl('div', 'seat-row-agent-config')
+
+    // 1) Agent / Harness Picker
     const agentField = makeEl('div', 'seat-mini-field')
-    agentField.append(makeEl('span', 'seat-mini-label', '选择 Agent'))
+    agentField.append(makeEl('span', 'seat-mini-label', 'Agent'))
+    const isAgentReady = !agentObj?.state || agentObj.state === 'ready'
+    const agentStateMeta = getAgentStateMeta(agentObj?.state)
+    const agentHarnessLabel = getAgentHarnessLabel(agentObj)
+
     if (agents.length === 0) {
       agentField.append(makeEl('div', 'readonly-pill-box', '正在加载可用 Agent…'))
     } else {
-      const pillGroup = makeEl('div', 'agent-pill-group')
-      pillGroup.setAttribute('role', 'radiogroup')
-      pillGroup.setAttribute('aria-label', `席位 ${idx + 1} Agent`)
+      const agentTrigger = makeEl('button', 'picker-trigger')
+      agentTrigger.type = 'button'
+      agentTrigger.setAttribute('aria-haspopup', 'listbox')
+      agentTrigger.setAttribute('aria-expanded', 'false')
+      agentTrigger.setAttribute('aria-label', `席位 ${idx + 1} Agent`)
 
-      for (const a of agents) {
-        const isSelected = a.id === seat.agent
-        const isReady = !a.state || a.state === 'ready'
-        const btn = makeEl('button', 'agent-pill')
-        btn.type = 'button'
-        btn.setAttribute('role', 'radio')
-        btn.setAttribute('aria-checked', String(isSelected))
-        btn.dataset.selected = String(isSelected)
-        btn.dataset.ready = String(isReady)
+      const tipParts = [agentObj?.name || seat.agent]
+      if (agentHarnessLabel) tipParts.push(`Harness: ${agentHarnessLabel}`)
+      if (!isAgentReady) tipParts.push(`状态：${agentStateMeta.label}`)
+      if (agentObj?.limitsSummary) tipParts.push(`余量：${agentObj.limitsSummary}`)
+      agentTrigger.title = tipParts.join(' · ')
 
-        const tipParts = [a.name || a.id]
-        if (!isReady) tipParts.push(`状态：${a.state}`)
-        if (a.limitsSummary) tipParts.push(`余量：${a.limitsSummary}`)
-        btn.title = tipParts.join(' · ')
-
-        btn.append(createAgentIcon(a.id, 15), makeEl('span', '', a.name || a.id))
-        if (!isReady) {
-          btn.append(makeEl('span', 'agent-pill-state', `(${a.state})`))
-        }
-
-        btn.addEventListener('click', () => {
-          if (seat.agent === a.id) return
-          const prevAgent = agents.find((item) => item.id === seat.agent)
-          seat.agent = a.id
-          const firstModel = a.models?.[0] || null
-          seat.model = firstModel?.id || ''
-          const effs = firstModel?.efforts || []
-          seat.effort = effs.includes('high') ? 'high' : effs.includes('medium') ? 'medium' : effs[0] || ''
-          if (isAutoGeneratedSeatLabel(seat.label, prevAgent)) {
-            seat.label = buildNextAutoSeatLabel(a.name || a.id, idx)
-          }
-          renderCreateSeats()
-        })
-
-        pillGroup.append(btn)
+      const aMain = makeEl('span', 'picker-trigger-main')
+      aMain.append(
+        createAgentIcon(seat.agent, 15, agentObj?.harness),
+        makeEl('span', 'picker-trigger-label', agentObj?.name || seat.agent || '选择 Agent'),
+      )
+      if (!isAgentReady) {
+        const stateTag = makeEl('span', 'picker-state-tag', agentStateMeta.label)
+        stateTag.dataset.tone = agentStateMeta.tone
+        aMain.append(stateTag)
+      } else if (agentHarnessLabel) {
+        aMain.append(makeEl('span', 'picker-provider-tag', agentHarnessLabel))
       }
-      agentField.append(pillGroup)
+
+      const aCaret = makeEl('span', 'picker-caret')
+      aCaret.append(createUiIcon('chevron-down', 13))
+      agentTrigger.append(aMain, aCaret)
+
+      agentTrigger.addEventListener('click', () => {
+        const agentOpts = buildAgentPickerOptions(agents)
+        openPopoverPicker({
+          triggerEl: agentTrigger,
+          options: agentOpts,
+          selectedValue: seat.agent,
+          searchable: agents.length > 5,
+          searchPlaceholder: `搜索 ${agents.length} 个已接入的 Agent 或 Harness…`,
+          emptyText: '没有找到匹配的 Agent 或 Harness',
+          minWidth: 288,
+          onSelect: (chosenAgentId) => {
+            if (seat.agent === chosenAgentId) return
+            const prevAgent = agents.find((item) => item.id === seat.agent)
+            const nextAgent = agents.find((item) => item.id === chosenAgentId)
+            if (!nextAgent) return
+            seat.agent = nextAgent.id
+            const firstModel = nextAgent.models?.[0] || null
+            seat.model = firstModel?.id || ''
+            const effs = firstModel?.efforts || []
+            seat.effort = effs.includes('high') ? 'high' : effs.includes('medium') ? 'medium' : effs[0] || ''
+            if (isAutoGeneratedSeatLabel(seat.label, prevAgent)) {
+              seat.label = buildNextAutoSeatLabel(nextAgent.name || nextAgent.id, idx)
+            }
+            renderCreateSeats()
+          },
+        })
+      })
+      agentField.append(agentTrigger)
     }
-    card.append(agentField)
 
-    // Block B: Custom Searchable Model Picker + Segmented Effort Control
-    const modelEffortRow = makeEl('div', 'seat-row-model-effort')
-
-    // Model Picker
+    // 2) Model Picker
     const modelField = makeEl('div', 'seat-mini-field')
     modelField.append(makeEl('span', 'seat-mini-label', '模型'))
     if (models.length === 0) {
@@ -3171,6 +3324,7 @@ function renderCreateSeats() {
       modelTrigger.type = 'button'
       modelTrigger.setAttribute('aria-haspopup', 'listbox')
       modelTrigger.setAttribute('aria-expanded', 'false')
+      modelTrigger.setAttribute('aria-label', `席位 ${idx + 1} 模型`)
       modelTrigger.title = currentMeta.id
 
       const triggerMain = makeEl('span', 'picker-trigger-main')
@@ -3207,43 +3361,70 @@ function renderCreateSeats() {
       modelField.append(modelTrigger)
     }
 
-    // Effort Segmented Control
+    // 3) Reasoning Effort Picker (uniform single-line trigger + aligned popover for any effort count)
     const effortField = makeEl('div', 'seat-mini-field')
     effortField.append(makeEl('span', 'seat-mini-label', '推理强度'))
     if (efforts.length === 0) {
       effortField.append(makeEl('div', 'readonly-pill-box', '默认强度'))
     } else {
-      const segBar = makeEl('div', 'effort-seg-bar')
-      segBar.setAttribute('role', 'radiogroup')
-      segBar.setAttribute('aria-label', `席位 ${idx + 1} 推理强度`)
-      if (efforts.length > 5) segBar.dataset.dense = 'true'
+      const effortTrigger = makeEl('button', 'picker-trigger')
+      effortTrigger.type = 'button'
+      effortTrigger.setAttribute('aria-haspopup', 'listbox')
+      effortTrigger.setAttribute('aria-expanded', 'false')
+      effortTrigger.setAttribute('aria-label', `席位 ${idx + 1} 推理强度`)
+      const activeDesc = formatEffortDesc(seat.effort)
+      effortTrigger.title = activeDesc ? `${formatEffortLabel(seat.effort)}（${seat.effort}）· ${activeDesc}` : `${formatEffortLabel(seat.effort)}（${seat.effort}）`
 
-      for (const ef of efforts) {
-        const isAct = seat.effort === ef
-        const btn = makeEl('button', 'effort-seg-btn', formatEffortLabel(ef))
-        btn.type = 'button'
-        btn.setAttribute('role', 'radio')
-        btn.setAttribute('aria-checked', String(isAct))
-        btn.dataset.active = String(isAct)
-        btn.title = `推理强度：${ef}`
-        btn.addEventListener('click', () => {
-          seat.effort = ef
-          const siblings = segBar.querySelectorAll('.effort-seg-btn')
-          for (const sib of siblings) {
-            const matched = sib === btn
-            sib.dataset.active = String(matched)
-            sib.setAttribute('aria-checked', String(matched))
+      const eMain = makeEl('span', 'picker-trigger-main')
+      eMain.append(
+        createEffortIcon(seat.effort, efforts, 14),
+        makeEl('span', 'picker-trigger-label', formatEffortLabel(seat.effort)),
+      )
+      const eCaret = makeEl('span', 'picker-caret')
+      eCaret.append(createUiIcon('chevron-down', 13))
+      effortTrigger.append(eMain, eCaret)
+
+      effortTrigger.addEventListener('click', () => {
+        const effortOpts = efforts.map((ef) => {
+          const label = formatEffortLabel(ef)
+          const desc = formatEffortDesc(ef)
+          return {
+            value: ef,
+            label,
+            sub: desc ? `${ef} · ${desc}` : label !== ef ? ef : '',
+            subPlain: true,
+            renderIcon: () => createEffortIcon(ef, efforts, 14),
+            searchText: `${label} ${ef} ${desc}`.toLowerCase(),
           }
         })
-        segBar.append(btn)
-      }
-      effortField.append(segBar)
+        openPopoverPicker({
+          triggerEl: effortTrigger,
+          options: effortOpts,
+          selectedValue: seat.effort,
+          searchable: false,
+          emptyText: '暂无可选推理强度',
+          minWidth: 256,
+          align: 'right',
+          onSelect: (chosenEffort) => {
+            if (seat.effort === chosenEffort) return
+            seat.effort = chosenEffort
+            renderCreateSeats()
+          },
+        })
+      })
+      effortField.append(effortTrigger)
     }
 
-    modelEffortRow.append(modelField, effortField)
-    card.append(modelEffortRow)
+    configRow.append(agentField, modelField, effortField)
+    card.append(configRow)
 
-    // Block C: Seat Label & Kettu Role Picker
+    if (agentObj && !isAgentReady) {
+      const notice = makeEl('div', 'seat-agent-notice', `${agentObj.name || agentObj.id}：${agentStateMeta.hint}`)
+      notice.dataset.tone = agentStateMeta.tone
+      card.append(notice)
+    }
+
+    // Block B: Seat Label & Kettu Role Picker
     const grid2 = makeEl('div', 'seat-row-grid')
 
     const labelField = makeEl('label', 'seat-mini-field')
@@ -3296,6 +3477,7 @@ function renderCreateSeats() {
           searchPlaceholder: '搜索角色名称…',
           emptyText: '未找到匹配的角色',
           minWidth: 260,
+          align: 'right',
           onSelect: (val) => {
             seat.role = val
             renderCreateSeats()
@@ -3403,7 +3585,8 @@ function submitCreateRoom(startImmediately) {
     }
     const agentInfo = getAgentInfo(s.agent)
     if (agentInfo && agentInfo.state && agentInfo.state !== 'ready') {
-      showError(`席位 ${i + 1} 选择的「${agentInfo.name || s.agent}」尚未就绪（${agentInfo.state}），请更换已就绪的 Agent。`)
+      const stateMeta = getAgentStateMeta(agentInfo.state)
+      showError(`席位 ${i + 1} 选择的「${agentInfo.name || s.agent}」尚未就绪（${stateMeta.label}），请更换已就绪的 Agent。`)
       return
     }
     const item = {

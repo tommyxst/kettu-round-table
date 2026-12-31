@@ -46,10 +46,13 @@
     {
       "id": "codex",
       "name": "Codex",
+      "harness": "codex",
+      "harnessName": "Codex",
+      "isDefault": false,
       "state": "ready",
       "modes": ["read-only", "workspace-write", "agent", "agent-full-access"],
       "models": [
-        { "id": "gpt-6.3-astra", "label": "gpt-6.3-astra", "efforts": ["low", "medium", "high", "xhigh"] }
+        { "id": "gpt-6.3-astra", "label": "gpt-6.3-astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] }
       ],
       "limitsSummary": "5小时余 91% · 每周余 97%"
     }

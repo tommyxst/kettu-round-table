@@ -88,23 +88,50 @@ test('建房校验席位、项目和题面，不能注入外部会话或提权',
   assert.equal((await ui('room:create', create)).tone, 'danger')
 })
 
-test('目录同时支持文本和结构化数据，保留模型档位、模式与剩余额度', async () => {
+test('目录同时支持文本和结构化数据，保留所有 Agent/Harness 信息、模型档位、模式与剩余额度', async () => {
   const text = [
     'codex: Codex (Codex), ready, current account; modes read-only, agent; models a [low, high; tiers: standard, fast], b [max]; limits 5 小时 41% left (read 12:00), 每周 90% left (read 12:00)',
     'pi: Pi (Pi), ready; models magpie/group/flash [off, high, max]',
     'antigravity: Google Antigravity (Google Antigravity), ready; modes default, auto; models neon [high, xhigh]',
+    'codex~work: Codex Work (Codex), needs_sign_in; models gpt-6.3-astra [low, medium, high, xhigh, max, ultra, persistent]',
+    'p1:opencode: OpenCode (OpenCode), ready; models deepseek [low, high]',
+    'copilot: GitHub Copilot (GitHub Copilot), not_installed',
     'Roles:', 'explorer: 只读探查',
   ].join('\n')
-  const { ui } = setup({ toolsCall: () => ({ text }), usageLimits: [
-    { agentId: 'antigravity', windows: [{ label: '每周', remainingPercent: 0 }] },
-  ] })
-  const { agents: [codex, pi, agy] } = await ui('catalog:refresh')
-  assert.deepEqual(codex.modes, ['read-only', 'agent'])
-  assert.deepEqual(codex.models.map(m => m.efforts), [['low', 'high'], ['max']])
-  assert.equal(codex.limitsSummary, '5 小时余 41% · 每周余 90%')
-  assert.equal(pi.models[0].id, 'magpie/group/flash')
-  assert.deepEqual(agy.models[0].efforts, ['high', 'xhigh'])
-  assert.equal(agy.limitsSummary, '每周余 0%')
+  const { ui } = setup({
+    workspace: {
+      agents: [
+        { id: 'codex', name: 'Codex', harness: 'codex', state: 'ready', default: true },
+        { id: 'pi', name: 'Pi', harness: 'pi', state: 'ready', default: false },
+        { id: 'codex~work', name: 'Codex Work', harness: 'codex', state: 'needs_sign_in', default: false },
+      ],
+      projects: [project],
+    },
+    toolsCall: () => ({ text }),
+    usageLimits: [
+      { agentId: 'antigravity', harnessId: 'antigravity', windows: [{ label: '每周', remainingPercent: 0 }] },
+    ],
+  })
+  const { agents: catalogAgents } = await ui('catalog:refresh')
+  const byId = Object.fromEntries(catalogAgents.map(a => [a.id, a]))
+  assert.deepEqual(catalogAgents.map(a => a.id), ['codex', 'pi', 'codex~work', 'antigravity', 'p1:opencode', 'copilot'])
+  assert.equal(byId.codex.harness, 'codex')
+  assert.equal(byId.codex.harnessName, 'Codex')
+  assert.equal(byId.codex.isDefault, true)
+  assert.deepEqual(byId.codex.modes, ['read-only', 'agent'])
+  assert.deepEqual(byId.codex.models.map(m => m.efforts), [['low', 'high'], ['max']])
+  assert.equal(byId.codex.limitsSummary, '5 小时余 41% · 每周余 90%')
+  assert.equal(byId.pi.models[0].id, 'magpie/group/flash')
+  assert.equal(byId['codex~work'].harness, 'codex')
+  assert.equal(byId['codex~work'].harnessName, 'Codex')
+  assert.equal(byId['codex~work'].state, 'needs_sign_in')
+  assert.deepEqual(byId['codex~work'].models[0].efforts, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
+  assert.equal(byId.antigravity.harness, 'antigravity')
+  assert.deepEqual(byId.antigravity.models[0].efforts, ['high', 'xhigh'])
+  assert.equal(byId.antigravity.limitsSummary, '每周余 0%')
+  assert.equal(byId['p1:opencode'].harnessName, 'OpenCode')
+  assert.deepEqual(byId['p1:opencode'].models[0].efforts, ['low', 'high'])
+  assert.equal(byId.copilot.state, 'not_installed')
   const structured = await setup({ toolsCall: () => ({ data: { agents } }) }).ui('catalog:refresh')
   assert.deepEqual(structured.agents[0].models[0].efforts, ['high'])
 })

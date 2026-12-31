@@ -2396,7 +2396,7 @@ select {
   outline-offset: 1px;
 }
 
-/* Segmented Bar Control (Max Rounds & Effort) */
+/* Segmented Bar Control (Max Rounds) */
 
 .segmented-bar {
   display: flex;
@@ -2420,8 +2420,7 @@ select {
   pointer-events: none;
 }
 
-.segmented-item > span,
-.effort-seg-btn {
+.segmented-item > span {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2439,14 +2438,12 @@ select {
   transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, box-shadow 130ms ease;
 }
 
-.segmented-item:hover > span,
-.effort-seg-btn:hover {
+.segmented-item:hover > span {
   color: var(--rt-text-primary);
   background: var(--rt-bg-hover);
 }
 
-.segmented-item input:checked + span,
-.effort-seg-btn[data-active='true'] {
+.segmented-item input:checked + span {
   background: color-mix(in srgb, var(--rt-primary-bg) 16%, var(--rt-bg-raised));
   border-color: var(--rt-selected-border);
   color: var(--rt-text-primary);
@@ -2459,28 +2456,12 @@ select {
   outline-offset: 1px;
 }
 
-.effort-seg-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  padding: 3px;
-  border-radius: var(--rt-radius-md);
-  border: 1px solid var(--rt-border-subtle);
-  background: var(--rt-bg-app);
+.effort-meter-icon {
+  color: var(--rt-text-secondary);
 }
 
-.effort-seg-btn {
-  flex: 1 1 0;
-  min-width: 44px;
-  min-height: 28px;
-  padding: 3px 8px;
-}
-
-.effort-seg-bar[data-dense='true'] .effort-seg-btn {
-  width: auto;
-  flex: 0 0 auto;
-  min-width: 44px;
-  padding: 3px 10px;
+.popover-option[data-selected='true'] .effort-meter-icon {
+  color: var(--rt-focus);
 }
 
 .readonly-pill-box {
@@ -2493,6 +2474,9 @@ select {
   background: color-mix(in srgb, var(--rt-bg-app) 75%, transparent);
   color: var(--rt-text-tertiary);
   font-size: 0.86em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Extra Brief Details */
@@ -2620,65 +2604,39 @@ select {
   white-space: nowrap;
 }
 
-/* Agent Pill Selector Group */
-.agent-pill-group {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.agent-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 11px;
-  border-radius: var(--rt-radius-md);
-  border: 1px solid var(--rt-border-subtle);
-  background: var(--rt-bg-app);
-  color: var(--rt-text-secondary);
-  font-size: 0.86em;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease, box-shadow 130ms ease;
-}
-
-.agent-pill:hover {
-  background: var(--rt-bg-hover);
-  border-color: var(--rt-border-default);
-  color: var(--rt-text-primary);
-}
-
-.agent-pill[data-selected='true'] {
-  background: var(--rt-selected-bg);
-  border-color: var(--rt-selected-border);
-  color: var(--rt-text-primary);
-  font-weight: 600;
-  box-shadow: var(--rt-shadow-xs);
-}
-
-.agent-pill[data-ready='false'] {
-  opacity: 0.65;
-}
-
-.agent-pill-state {
-  font-size: 0.8em;
-  color: var(--rt-text-tertiary);
-  font-weight: 400;
-}
-
 .seat-row-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
-.seat-row-model-effort {
+.seat-row-agent-config {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.4fr) minmax(0, 0.72fr);
   gap: 10px;
   align-items: start;
+}
+
+.seat-agent-notice {
+  font-size: 0.8em;
+  line-height: 1.45;
+  padding: 6px 10px;
+  border-radius: var(--rt-radius-sm);
+  border: 1px solid var(--rt-border-subtle);
+  background: var(--rt-bg-app);
+  color: var(--rt-text-secondary);
+}
+
+.seat-agent-notice[data-tone='warning'] {
+  background: var(--rt-warning-tint);
+  border-color: color-mix(in srgb, var(--rt-warning) 28%, transparent);
+  color: var(--rt-warning);
+}
+
+.seat-agent-notice[data-tone='danger'] {
+  background: var(--rt-danger-tint);
+  border-color: var(--rt-danger-border);
+  color: var(--rt-danger);
 }
 
 .seat-mini-field {
@@ -2757,7 +2715,8 @@ select {
   font-weight: 400;
 }
 
-.picker-provider-tag {
+.picker-provider-tag,
+.picker-state-tag {
   flex-shrink: 0;
   font-size: 0.74em;
   font-weight: 500;
@@ -2769,6 +2728,16 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.picker-state-tag[data-tone='warning'] {
+  background: var(--rt-warning-tint);
+  color: var(--rt-warning);
+}
+
+.picker-state-tag[data-tone='danger'] {
+  background: var(--rt-danger-tint);
+  color: var(--rt-danger);
 }
 
 .picker-caret {
@@ -2929,6 +2898,34 @@ select {
   border-color: color-mix(in srgb, var(--rt-selected-border) 55%, transparent);
 }
 
+.popover-option[data-dimmed='true'] {
+  opacity: 0.74;
+}
+
+.popover-option[data-dimmed='true']:hover,
+.popover-option[data-dimmed='true'][data-highlighted='true'] {
+  opacity: 1;
+}
+
+.popover-option-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.popover-option-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--rt-radius-xs);
+  background: color-mix(in srgb, var(--rt-bg-subtle) 75%, transparent);
+  flex-shrink: 0;
+}
+
 .popover-option-main {
   display: flex;
   flex-direction: column;
@@ -2959,6 +2956,10 @@ select {
   white-space: nowrap;
 }
 
+.popover-option-sub.is-plain {
+  font-family: var(--rt-font-sans);
+}
+
 .popover-option-right {
   display: inline-flex;
   align-items: center;
@@ -2974,6 +2975,19 @@ select {
   border: 1px solid var(--rt-border-subtle);
   color: var(--rt-text-tertiary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.popover-option-badge[data-tone='warning'] {
+  background: var(--rt-warning-tint);
+  border-color: color-mix(in srgb, var(--rt-warning) 28%, transparent);
+  color: var(--rt-warning);
+}
+
+.popover-option-badge[data-tone='danger'] {
+  background: var(--rt-danger-tint);
+  border-color: var(--rt-danger-border);
+  color: var(--rt-danger);
 }
 
 .popover-option-check {
@@ -3265,7 +3279,7 @@ select {
   .create-templates,
   .field-row-2,
   .seat-row-grid,
-  .seat-row-model-effort {
+  .seat-row-agent-config {
     grid-template-columns: minmax(0, 1fr);
   }
 
