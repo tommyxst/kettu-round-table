@@ -143,11 +143,11 @@ test('目录同时支持文本和结构化数据，保留所有 Agent/Harness �
 test('盲答逐条隐藏，拒绝按编号偷看，全员回复后自动亮牌，重复事件不重复计费', async () => {
   const { h, start, ui, end, output, round, room, messages, reads, page } = setup()
   await start()
-  await output('codex', '不可见')
+  await output('codex', '开场\n\n## 核心结论\n不可见\n## 证据\n细节')
   await output('外部', '外部信息')
   await h.advance(200)
   await end('外部', '外部信息')
-  await end('codex', '开场\n\n## 核心结论\n不可见\n## 证据\n细节')
+  await end('codex', '[tool: File /a.js (completed)]\n污染内容')
   await end('codex', '重复')
   const hidden = round().seats[0]
   assert.equal(hidden.replyStatus, 'replied')
@@ -155,12 +155,15 @@ test('盲答逐条隐藏，拒绝按编号偷看，全员回复后自动亮牌�
   const bodyId = h.storage.get('rt:round:' + room().id + ':1').seats[0].bodyId
   assert.equal((await ui('body:load', { bodyId })).tone, 'danger')
   assert.equal(messages('seat:stream').length, 0)
-  assert.doesNotMatch(JSON.stringify([h.posted, await page(), h.notices]), /不可见|外部信息/)
-  assert.deepEqual(reads, [{ id: 'codex', limit: 1 }])
+  assert.doesNotMatch(JSON.stringify([h.posted, await page(), h.notices]), /不可见|外部信息|污染内容/)
+  assert.deepEqual(reads, [])
   await end('pi', '首段\n\n第二段')
+  assert.deepEqual(reads, [{ id: 'pi', limit: 1 }])
   assert.equal(round().settledOutcome, 'revealed')
   assert.deepEqual(round().seats.map(t => t.summary), ['不可见', '首段'])
-  assert.match((await ui('body:load', { bodyId })).text, /细节/)
+  const loaded = (await ui('body:load', { bodyId })).text
+  assert.match(loaded, /细节/)
+  assert.doesNotMatch(loaded, /\[tool:/)
   assert.deepEqual(room().totals, { inputTokens: 60, outputTokens: 24, estUsd: 0.02, partialCost: true })
   assert.equal(h.storage.get('rt:index').activeRoomId, null)
   await h.clickNotice(h.notices[0].id)
@@ -402,7 +405,7 @@ test('流式回复按 entry 独立累计，单段 replace 不会清掉其他片�
   await h.advance(100)
   const streams = messages('seat:stream')
   assert.equal(streams.length, 1)
-  assert.equal(streams[0].text, '第一段。第二段。')
+  assert.equal(streams[0].text, '第一段。\n\n第二段。')
   assert.equal(streams[0].replace, true)
   const openMsg = await ui('room:open', { roomId: h.storage.get('rt:index').rooms[0].id })
   assert.equal(openMsg.open, true)
@@ -558,8 +561,10 @@ test('get_room 盲答期不泄露正文或编号，亮牌后可读回复和五�
   assert.equal((await get()).rounds[0].seats[0].text.length, 12000)
   const result = await h.tool('finish_round', { roomId, action: 'synthesize', chairSeat: '测试' })
   assert.equal(result.status, 'running')
-  assert.equal(h.sessionActions.at(-1).options.id, 'pi')
-  assert.match(h.sessionActions.at(-1).options.text, /少数派保留意见/)
+  // 被提前亮牌中断且尚未收到旧 turnEnded 的盲答席位会启动干净新会话，避免旧盲答尾段混入公开总结
+  const synthStart = h.toolCalls.filter(c => c.name === 'start_session').at(-1)
+  assert.equal(synthStart.input.agent, 'pi')
+  assert.match(synthStart.input.prompt, /少数派保留意见/)
   await end('pi', '五段总结' + '乙'.repeat(13000), 3000)
   assert.equal((await get()).rounds[0].synthesis.text.length, 12000)
   assert.ok(!('text' in (await get(false)).rounds[0].synthesis))
@@ -929,4 +934,984 @@ test('已有平级讨论项目可再开圆桌，根目录改变后阻断后续�
   assert.equal(round().seats[0].bodyPreview, '甲的回复')
   assert.match(room().workspaceError, /根目录/)
   assert.equal(files().filter(f => f.call === 'files.write').length, 1)
+})
+
+test('收卷优先采用纯 reply 缓冲，公开轮和盲答轮都隔离工具输出与思考，多 entry 独立分段且不污染 peers 与归档', async () => {
+  const sentPrompts = []
+  const { h, ui, start, end, round, read, messages, reads } = workspaceSetup({
+    sessionsSend({ id, text }) {
+      sentPrompts.push({ id, text })
+      return { id, delivered: 'sent' }
+    },
+  })
+  await start({ ...newProject, mode: 'review' })
+  await h.emit('session.output', {
+    sessionId: 'codex',
+    chunks: [
+      { entry: 't0', kind: 'thinking', text: '内部思考' },
+      { entry: 'e1', kind: 'reply', text: '我先核对核心链路。' },
+      { entry: 'tool1', kind: 'tool', text: '[tool: grep (completed)]\n大段工具输出', cut: true },
+      { entry: 'e2', kind: 'reply', text: '## 核心结论\n真实风险一。' },
+    ],
+  })
+  await h.emit('session.output', {
+    sessionId: 'pi',
+    chunks: [
+      { entry: 'n1', kind: 'reply', text: '[Keeping computer awake (display-awake).]' },
+      { entry: 'p1', kind: 'reply', text: '## 核心结论\n真实风险二。' },
+      { entry: 'n2', kind: 'reply', text: '[Released pi-caffeinate (agent finished).]' },
+    ],
+  })
+  await h.advance(200)
+  assert.equal(messages('seat:stream').length, 0)
+  await end('codex', '[tool: grep (completed)]\n污染日志\n\n## 核心结论\n被截断内容')
+  await end('pi', '[tool: fffind (failed)]\n污染日志\n\n## 核心结论\n真实风险二。')
+  assert.equal(reads.length, 0)
+  assert.equal(round().settledOutcome, 'revealed')
+  assert.deepEqual(round().seats.map(s => s.summary), ['真实风险一。', '真实风险二。'])
+  const codexBody = (await ui('body:load', { bodyId: round().seats[0].bodyId })).text
+  const piBody = (await ui('body:load', { bodyId: round().seats[1].bodyId })).text
+  assert.equal(codexBody, '我先核对核心链路。\n\n## 核心结论\n真实风险一。')
+  assert.equal(piBody, '## 核心结论\n真实风险二。')
+  assert.doesNotMatch(read('rounds/r1.md'), /\[tool:|污染日志|内部思考|Keeping computer awake|Released pi-caffeinate/)
+  await ui('round:start', { kind: 'cross_exam' })
+  assert.match(sentPrompts.at(-1).text, /真实风险一/)
+  assert.doesNotMatch(sentPrompts.at(-1).text, /\[tool:|污染日志|内部思考/)
+})
+
+test('回退 sessions.read 时清理多类工具调用块、省略标记、子会话与环境横幅，兼容空行和未闭合代码块', async () => {
+  const readCalls = []
+  const fileOut = 'Showing lines 1-400 of 5292\n# 标题\n\n## 二级标题\n\n' + 'a'.repeat(400)
+  const truncatedFile = fileOut.slice(0, 297) + '...'
+  const rawAntigravity = [
+    '[tool: File /D:/repo/index.d.ts (completed)]\n' + truncatedFile,
+    '[... earlier steps omitted ...]\n[17 tool calls omitted in this turn]',
+    '[tool: Run invoke_subagent (completed)]',
+    '[started a sub-session]',
+    '[started a sub-session]',
+    '## 核心结论\n\nAntigravity 真实结论。',
+  ].join('\n\n')
+  const rawPi = [
+    '[deja recalled 1 prior session touching runtime.js]',
+    '[Keeping computer awake (display-awake).]',
+    '[tool: fffind (failed)]\nStopped by the plugin "圆桌讨论室": 只允许在项目内读取文件和搜索，不能执行命令',
+    '[tool: 读取文件 \'README.md\' (completed)]\n```\niyOF│# 圆桌讨论室\n\n正文未闭合代码块截断...',
+    '[tool: 在 /Users/demo 里搜索 \'*\' (failed)]\nError: glob produced more raw output than the subprocess seam retained within the 20000000-byte cap',
+    '## 核心结论\n\nPi 真实结论。',
+    '[Released pi-caffeinate (agent finished).]',
+  ].join('\n\n')
+  const toolsById = {
+    codex: {
+      tools: [
+        { id: 't1', title: 'File /D:/repo/index.d.ts', kind: 'read', status: 'completed', input: null, inputChars: 0, output: fileOut, outputChars: fileOut.length },
+        { id: 't2', title: 'Run invoke_subagent', kind: 'other', status: 'completed', input: null, inputChars: 0, output: '', outputChars: 0 },
+      ],
+      toolsOmitted: 17,
+    },
+    pi: {
+      tools: [
+        { id: 'p1', title: 'fffind', kind: 'execute', status: 'failed', input: null, inputChars: 0, output: 'Stopped by the plugin "圆桌讨论室": 只允许在项目内读取文件和搜索，不能执行命令', outputChars: 52 },
+        { id: 'p2', title: "读取文件 'README.md'", kind: 'read', status: 'completed', input: null, inputChars: 0, output: '```\niyOF│# 圆桌讨论室\n\n正文未闭合代码块截断后续更多内容', outputChars: 40 },
+        { id: 'p3', title: "在 /Users/demo 里搜索 '*'", kind: 'search', status: 'failed', input: null, inputChars: 0, output: 'Error: glob produced more raw output than the subprocess seam retained within the 20000000-byte cap', outputChars: 100 },
+      ],
+    },
+  }
+  const { h, ui, start, end, round } = setup({
+    sessionsRead(opts) {
+      readCalls.push(opts)
+      const raw = opts.id === 'codex' ? rawAntigravity : rawPi
+      return { turns: [{ assistant: raw, ...(opts.tools ? toolsById[opts.id] : {}) }] }
+    },
+  })
+  await start({ mode: 'discussion' })
+  // reply 发生 cut 时触发回退读取
+  await h.emit('session.output', {
+    sessionId: 'codex',
+    chunks: [{ entry: 'e1', kind: 'reply', text: '被截断的后半段', cut: true }],
+  })
+  await end('codex', 'ignored')
+  await end('pi', 'ignored')
+  assert.ok(readCalls.some(c => c.id === 'codex' && c.tools === true))
+  assert.ok(readCalls.some(c => c.id === 'pi' && c.tools === true))
+  const codexText = (await ui('body:load', { bodyId: round().seats[0].bodyId })).text
+  const piText = (await ui('body:load', { bodyId: round().seats[1].bodyId })).text
+  assert.equal(codexText, '## 核心结论\n\nAntigravity 真实结论。')
+  assert.equal(piText, '## 核心结论\n\nPi 真实结论。')
+  assert.deepEqual(round().seats.map(s => s.summary), ['Antigravity 真实结论。', 'Pi 真实结论。'])
+})
+
+test('仅执行工具无正文输出时标记为没有回复，不把工具日志当成正文保存', async () => {
+  const { h, start, end, round } = setup()
+  await start({ mode: 'discussion' })
+  await h.emit('session.output', {
+    sessionId: 'codex',
+    chunks: [{ entry: 't1', kind: 'tool', text: 'Reading file...' }],
+  })
+  await end('codex', '[tool: File /a.js (completed)]\nShowing lines 1-5 of 5\nconst a = 1\n\n[started a sub-session]')
+  await end('pi', '正常回复')
+  assert.equal(round().seats[0].replyStatus, 'missing')
+  assert.equal(round().seats[0].bodyId, null)
+  assert.equal(round().seats[1].summary, '正常回复')
+})
+
+test('回复正文代码块和无工具轮次中引用的 [tool: ...] 与提示文本不会被误删', async () => {
+  const quoted = [
+    '## 核心结论',
+    '不要误删正文引用的 `[tool: File /a.js (completed)]` 示例。',
+    '```text',
+    '[tool: File /a.js (completed)]',
+    'Showing lines 1-5 of 5',
+    '[started a sub-session]',
+    '[Codex 配置警告]',
+    '```',
+    '[tool: File /literal-example.js (completed)]',
+    '这是无工具轮次中直接粘贴的日志示例。',
+  ].join('\n\n')
+  const { h, ui, start, end, round } = setup({
+    sessionsRead(opts) {
+      return { turns: [{ assistant: quoted, ...(opts.tools ? { tools: [] } : {}) }] }
+    },
+  })
+  await start({ mode: 'discussion' })
+  await h.emit('session.output', {
+    sessionId: 'codex',
+    chunks: [{ entry: 'e1', kind: 'reply', text: quoted }],
+  })
+  await end('codex', 'ignored')
+  await end('pi', quoted)
+  const codexText = (await ui('body:load', { bodyId: round().seats[0].bodyId })).text
+  const piText = (await ui('body:load', { bodyId: round().seats[1].bodyId })).text
+  assert.equal(codexText, quoted)
+  assert.equal(piText, quoted)
+})
+
+test('cut 回退若 sessions.read 报错，仍保留已累积的 reply 片段；命名会话也能过滤被拒工具块', async () => {
+  const { h, ui, start, end, round, room } = workspaceSetup({
+    sessionsRead({ id }) {
+      if (id === 'namer') {
+        return {
+          turns: [{
+            assistant: '[tool: fffind (failed)]\nStopped by the plugin "圆桌讨论室": 生成项目名称时禁止调用工具\n\n「缓存方案讨论」',
+          }],
+        }
+      }
+      throw new Error('temporary read failure')
+    },
+  })
+  const request = ui('room:create', { ...newProject, mode: 'discussion', projectName: '' })
+  await tick()
+  await end('namer', 'ignored')
+  const created = await request
+  assert.equal(created.type, 'room', created.message)
+  await h.emit('session.output', {
+    sessionId: 'codex',
+    chunks: [{ entry: 'e1', kind: 'reply', text: '## 核心结论\n保留已流式片段。', cut: true }],
+  })
+  await end('codex', 'ignored')
+  await end('pi', 'ignored')
+  assert.equal(room().projectName, '缓存方案讨论')
+  const codexText = (await ui('body:load', { bodyId: round().seats[0].bodyId })).text
+  assert.match(codexText, /可能不完整/)
+  assert.match(codexText, /保留已流式片段。/)
+  assert.equal(round().seats[1].replyStatus, 'failed')
+})
+
+test('打断盲答并立即开启公开轮时，停止期间及重派后抵达的旧盲答分片都不会泄露到新轮', async () => {
+  // 模拟真实 Kettu 为每次 start_session 分配新会话 ID，并在 sessions.stop 挂起期间及重派完成后注入旧盲答分片与结束事件
+  let seq = 0
+  const startedIds = { codex: [], pi: [] }
+  const dynamicSessions = [
+    { id: 'codex-1', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-2', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    { id: 'codex-3', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-4', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+  ]
+  const { h, ui, start, end, output, round, room, messages } = setup({
+    sessions: dynamicSessions,
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      const id = input.agent + '-' + (++seq)
+      startedIds[input.agent].push(id)
+      return { data: { id } }
+    },
+  }, [
+    'const origCall = kettu.call',
+    'kettu.call = async (call, ...args) => {',
+    '  if (call === "sessions.stop") await new Promise(r => setTimeout(r, 20))',
+    '  return origCall(call, ...args)',
+    '}',
+  ].join('\n'))
+  await start({ mode: 'review' })
+  const oldCodex = startedIds.codex[0]
+  await output(oldCodex, '盲答早期草稿')
+  const interrupt = ui('round:start', { kind: 'discuss', userPrompt: '开启新公开轮', interruptRunning: true })
+  await tick()
+  const staleDuringStop = output(oldCodex, '停止期间未公开内容')
+  await h.advance(25)
+  await Promise.all([interrupt, staleDuringStop])
+  const newCodex = room().seats[0].sessionId
+  const newPi = room().seats[1].sessionId
+  assert.notEqual(newCodex, oldCodex)
+  // 重派完成后，旧盲答尾段分片与旧 turnEnded 才到达，绝不能污染新公开轮
+  await output(oldCodex, '重派后迟到旧盲答尾段')
+  await end(oldCodex, '旧盲答全文', 1500)
+  await output(newCodex, '新公开回复')
+  await h.advance(100)
+  assert.equal(round().roundNo, 2)
+  assert.doesNotMatch(JSON.stringify(messages('seat:stream')), /未公开内容|盲答早期草稿|迟到旧盲答尾段/)
+  assert.equal(messages('seat:stream').at(-1).text, '新公开回复')
+  await end(newCodex, 'ignored', 3000)
+  await end(newPi, '第二席公开回复', 3000)
+  assert.equal(round().seats[0].bodyPreview, '新公开回复')
+  assert.doesNotMatch(round().seats[0].bodyPreview, /未公开内容|盲答早期草稿|迟到旧盲答尾段/)
+})
+
+test('插件重启恢复或巡检抢先收卷时，不把部分流式缓冲当成完整正文（含巡检回读报错与空回读）', async () => {
+  // 场景 A：巡检在完整替换分片之前看到已完成的 lastTurn，必须走 sessions.read 补收完整正文
+  const watchdogReads = []
+  const { h, start, ui, output, sessions, round } = setup({
+    sessionsRead(opts) {
+      watchdogReads.push(opts)
+      return { turns: [{ assistant: opts.id === 'codex' ? '最终完整回复' : '第二席回复' }] }
+    },
+  })
+  await start({ mode: 'discussion' })
+  await output('codex', '草稿')
+  sessions[0].lastTurn = { endedAt: 2500, outcome: 'end_turn', durationMs: 500 }
+  await h.advance(60000)
+  assert.equal(round().seats[0].replyStatus, 'replied')
+  assert.equal((await ui('body:load', { bodyId: round().seats[0].bodyId })).text, '最终完整回复')
+  assert.ok(watchdogReads.some(r => r.id === 'codex'))
+
+  // 场景 B：巡检回读抛错时不把草稿当成完整回复结算，保留任务等待正常 turnEnded；回读为空但有草稿时须显式标记不完整
+  const sErr = setup({
+    sessionsRead({ id }) {
+      if (id === 'codex') throw new Error('read transient error')
+      return { turns: [{ assistant: '' }] }
+    },
+  })
+  await sErr.start({ mode: 'discussion' })
+  await sErr.output('codex', '只收到草稿')
+  await sErr.output('pi', '二席草稿')
+  sErr.sessions[0].lastTurn = { endedAt: 2500, outcome: 'end_turn', durationMs: 500 }
+  sErr.sessions[1].lastTurn = { endedAt: 2500, outcome: 'end_turn', durationMs: 500 }
+  await sErr.h.advance(60000)
+  assert.equal(sErr.round().seats[0].replyStatus, 'pending')
+  assert.equal(sErr.round().seats[1].replyStatus, 'replied')
+  assert.match((await sErr.ui('body:load', { bodyId: sErr.round().seats[1].bodyId })).text, /可能不完整[\s\S]*二席草稿/)
+  await sErr.output('codex', '最终完整替换正文', 'reply', true)
+  await sErr.end('codex', 'ignored', 2500)
+  assert.equal((await sErr.ui('body:load', { bodyId: sErr.round().seats[0].bodyId })).text, '最终完整替换正文')
+
+  // 场景 C：插件重启后持久化任务仅收到后半段流式分片，仍需回退 sessions.read 拿全量正文
+  const s1 = setup()
+  await s1.start({ mode: 'review' })
+  const snapshot = Object.fromEntries(s1.h.storage.entries())
+  const restartedReads = []
+  const s2 = setup({
+    storage: snapshot,
+    sessionsRead(opts) {
+      restartedReads.push(opts)
+      return { turns: [{ assistant: opts.id === 'codex' ? '前半\n\n后半' : '二席全文' }] }
+    },
+  })
+  await s2.output('codex', '后半')
+  await s2.end('codex', 'ignored', 3000)
+  await s2.end('pi', 'ignored', 3000)
+  assert.ok(restartedReads.some(r => r.id === 'codex'))
+  const full = (await s2.ui('body:load', { bodyId: s2.round().seats[0].bodyId })).text
+  assert.equal(full, '前半\n\n后半')
+})
+
+test('回退清洗精准处理前导空行/缩进/未闭合围栏、缺失 tools 元数据、toolsOmitted 与同名工具引用', async () => {
+  // 1. 前导空行、缩进多段输出与含未闭合围栏的工具输出全部清干净
+  const rawLeading = [
+    '[tool: Read1 (completed)]\n\nsecret',
+    '[tool: Read2 (completed)]\n  第一行\n\n第二行',
+    '[tool: Read3 (completed)]\n\n~~~\n工具内未闭合围栏',
+    '[tool: Read4 (completed)]\n后续工具日志',
+    '## 核心结论\n\n干净正文。',
+  ].join('\n\n')
+  const leadingTools = [
+    { id: '1', title: 'Read1', kind: 'read', status: 'completed', input: null, inputChars: 0, output: '\nsecret', outputChars: 7 },
+    { id: '2', title: 'Read2', kind: 'read', status: 'completed', input: null, inputChars: 0, output: '  第一行\n\n第二行', outputChars: 10 },
+    { id: '3', title: 'Read3', kind: 'read', status: 'completed', input: null, inputChars: 0, output: '\n~~~\n工具内未闭合围栏', outputChars: 13 },
+    { id: '4', title: 'Read4', kind: 'read', status: 'completed', input: null, inputChars: 0, output: '后续工具日志', outputChars: 6 },
+  ]
+  // 2. 缺失 tools 元数据时不跨段误删「结论」
+  const rawNoTools = [
+    '[tool: Read (completed)]\n工具日志',
+    '结论',
+    '[Released pi-caffeinate (agent finished).]',
+  ].join('\n\n')
+  const env1 = setup({
+    sessionsRead(opts) {
+      if (opts.id === 'codex') return { turns: [{ assistant: rawLeading, ...(opts.tools ? { tools: leadingTools } : {}) }] }
+      if (opts.tools) throw new Error('detailed read failed')
+      return { turns: [{ assistant: rawNoTools }] }
+    },
+  })
+  await env1.start({ mode: 'discussion' })
+  await env1.end('codex', 'ignored')
+  await env1.end('pi', 'ignored')
+  assert.equal((await env1.ui('body:load', { bodyId: env1.round().seats[0].bodyId })).text, '## 核心结论\n\n干净正文。')
+  assert.equal((await env1.ui('body:load', { bodyId: env1.round().seats[1].bodyId })).text, '结论')
+
+  // 3. toolsOmitted 仅限前置省略范围；正文先引用同名工具时保留示例、只删真实工具
+  const rawOmitted = [
+    '[tool: Early (completed)]\n早期省略输出',
+    '[tool: Known (completed)]\n已知工具输出',
+    '[tool: FakeAfter (completed)]\n最后一个已知工具之后的正文示例',
+  ].join('\n\n')
+  const rawSameName = [
+    '[tool: Read (completed)]\n这是正文先引用的示例',
+    '[tool: Read (completed)]\n真实文件内容',
+    '最终观点。',
+  ].join('\n\n')
+  const env2 = setup({
+    sessionsRead(opts) {
+      if (opts.id === 'codex') {
+        return {
+          turns: [{
+            assistant: rawOmitted,
+            ...(opts.tools ? {
+              tools: [{ id: 'k1', title: 'Known', kind: 'read', status: 'completed', input: null, inputChars: 0, output: '已知工具输出', outputChars: 6 }],
+              toolsOmitted: 1,
+            } : {}),
+          }],
+        }
+      }
+      return {
+        turns: [{
+          assistant: rawSameName,
+          ...(opts.tools ? {
+            tools: [{ id: 'r1', title: 'Read', kind: 'read', status: 'completed', input: null, inputChars: 0, output: '真实文件内容', outputChars: 6 }],
+          } : {}),
+        }],
+      }
+    },
+  })
+  await env2.start({ mode: 'discussion' })
+  await env2.end('codex', 'ignored')
+  await env2.end('pi', 'ignored')
+  assert.equal((await env2.ui('body:load', { bodyId: env2.round().seats[0].bodyId })).text,
+    '[tool: FakeAfter (completed)]\n最后一个已知工具之后的正文示例')
+  assert.equal((await env2.ui('body:load', { bodyId: env2.round().seats[1].bodyId })).text,
+    '[tool: Read (completed)]\n这是正文先引用的示例\n\n最终观点。')
+
+  // 4. 省略工具与已知工具完全重复、工具输出含自然省略号、无工具元数据时恰好 300 字节结尾省略号均不误删
+  const naturalEllipsisOut = '读取...\n\n' + 'b'.repeat(320)
+  const truncatedNaturalEllipsis = naturalEllipsisOut.slice(0, 297) + '...'
+  const rawDupAndNatural = [
+    '[tool: Read (completed)]\nOK',
+    '[tool: Read (completed)]\nOK',
+    '[tool: LongRead (completed)]\n' + truncatedNaturalEllipsis,
+    '真正结论。',
+  ].join('\n\n')
+  const raw300NoTools = '[tool: Read (completed)]\n' + 'x'.repeat(275) + '\n\n' + '结论段落恰好凑足省略号...'
+  const env3 = setup({
+    sessionsRead(opts) {
+      if (opts.id === 'codex') {
+        return {
+          turns: [{
+            assistant: rawDupAndNatural,
+            ...(opts.tools ? {
+              tools: [
+                { id: 'd1', title: 'Read', kind: 'read', status: 'completed', input: null, inputChars: 0, output: 'OK', outputChars: 2 },
+                { id: 'd2', title: 'LongRead', kind: 'read', status: 'completed', input: null, inputChars: 0, output: naturalEllipsisOut, outputChars: naturalEllipsisOut.length },
+              ],
+              toolsOmitted: 1,
+            } : {}),
+          }],
+        }
+      }
+      if (opts.tools) throw new Error('no tools')
+      return { turns: [{ assistant: raw300NoTools }] }
+    },
+  })
+  await env3.start({ mode: 'discussion' })
+  await env3.end('codex', 'ignored')
+  await env3.end('pi', 'ignored')
+  assert.equal((await env3.ui('body:load', { bodyId: env3.round().seats[0].bodyId })).text, '真正结论。')
+  assert.equal((await env3.ui('body:load', { bodyId: env3.round().seats[1].bodyId })).text, '结论段落恰好凑足省略号...')
+})
+
+test('流式系统提示分片不泄露（含多 entry 交错），跨 entry 围栏保护、代码块空行与首行缩进保持完整', async () => {
+  const { h, ui, start, end, messages, round } = setup()
+  await start({ mode: 'discussion' })
+  // 多 entry 交错：entry A 尚未闭合的 [Codex 配置 + entry B 正文，不应短暂展示半截横幅
+  await h.emit('session.output', { sessionId: 'codex', chunks: [{ entry: 'n1', kind: 'reply', text: '[Codex 配置' }] })
+  await h.emit('session.output', { sessionId: 'codex', chunks: [{ entry: 'b1', kind: 'reply', text: '正文' }] })
+  await h.advance(100)
+  assert.equal(messages('seat:stream').at(-1).text, '正文')
+  await h.emit('session.output', { sessionId: 'codex', chunks: [{ entry: 'n1', kind: 'reply', text: '警告]' }] })
+  await h.advance(100)
+  assert.equal(messages('seat:stream').at(-1).text, '正文')
+  // 若已推草稿再被清空替换，应推送空串覆盖界面
+  await h.emit('session.output', {
+    sessionId: 'codex',
+    chunks: [{ entry: 'b1', kind: 'reply', text: '[Codex 配置警告]', replace: true }],
+  })
+  await h.advance(100)
+  assert.equal(messages('seat:stream').at(-1).text, '')
+  // 跨 entry 围栏 + 代码块内部多空行 + 首行缩进 + 单换行紧跟系统提示
+  await h.emit('session.output', {
+    sessionId: 'codex',
+    chunks: [
+      { entry: 'b1', kind: 'reply', text: '    首行缩进说明\n\n~~~text', replace: true },
+      { entry: 'e2', kind: 'reply', text: '[Codex 配置警告]\n\n\n保留空行' },
+      { entry: 'e3', kind: 'reply', text: '~~~\n正文结尾\n  [Released pi-caffeinate (agent finished).]' },
+    ],
+  })
+  await h.advance(100)
+  await end('codex', 'ignored')
+  await end('pi', '二席正文\n[Released pi-caffeinate (agent finished).]')
+  const codexText = (await ui('body:load', { bodyId: round().seats[0].bodyId })).text
+  const piText = (await ui('body:load', { bodyId: round().seats[1].bodyId })).text
+  assert.equal(codexText, '    首行缩进说明\n\n~~~text\n\n[Codex 配置警告]\n\n\n保留空行\n\n~~~\n正文结尾')
+  assert.equal(piText, '二席正文')
+})
+
+test('休眠 Codex 会话总结遇 thread-store conflict（send 抛错或异步 failed）时，自动切干净新会话完成，不死循环也不双跑', async () => {
+  // 场景 A：sessions.send 同步抛 thread-store conflict，旧会话已变 failed，插件自动启新会话完成总结
+  let seqA = 0
+  const dynamicA = [
+    { id: 'codex-1', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-2', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    { id: 'codex-3', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+  ]
+  const envA = setup({
+    sessions: dynamicA,
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      return { data: { id: input.agent + '-' + (++seqA) } }
+    },
+    sessionsSend({ id }) {
+      if (id === 'codex-1') {
+        dynamicA[0].state = 'failed'
+        dynamicA[0].attention = 'error'
+        throw new Error('thread-store conflict: thread 01a2cb1a already has an active writer')
+      }
+      return { id, delivered: 'sent' }
+    },
+  })
+  await envA.start({ mode: 'discussion' })
+  await envA.end('codex-1', '首轮 Codex 观点')
+  await envA.end('pi-2', '首轮 Pi 观点')
+  dynamicA[0].state = 'closed'
+  await envA.ui('round:synthesize', { roundNo: 1, chairSeatId: 's1' })
+  assert.equal(envA.room().seats[0].sessionId, 'codex-3')
+  assert.equal(envA.h.storage.get('rt:sessions')['codex-1'], undefined)
+  assert.equal(envA.h.storage.get('rt:sessions')['codex-3'].seatId, 's1')
+  assert.equal(envA.round().synthesis.replyStatus, 'pending')
+  // 旧会话迟到的错误事件必须被忽略
+  await envA.h.emit('session.needsUser', { session: { id: 'codex-1', state: 'failed' }, reason: 'error' })
+  assert.equal(envA.round().synthesis.replyStatus, 'pending')
+  await envA.end('codex-3', '五段式总结正文', 3000)
+  assert.equal(envA.round().synthesis.replyStatus, 'replied')
+  assert.equal(envA.round().synthesis.summary, '五段式总结正文')
+
+  // 场景 B：sessions.send 先返回 sent，随后异步收到 session.needsUser(error) + state=failed，仅自动重建一次；若新会话再失败则停止不死循环
+  let seqB = 0
+  const dynamicB = [
+    { id: 'codex-1', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-2', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    { id: 'codex-3', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+  ]
+  const envB = setup({
+    sessions: dynamicB,
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      return { data: { id: input.agent + '-' + (++seqB) } }
+    },
+  })
+  await envB.start({ mode: 'discussion' })
+  await envB.end('codex-1', '首轮 Codex 观点')
+  await envB.end('pi-2', '首轮 Pi 观点')
+  dynamicB[0].state = 'closed'
+  await envB.ui('round:synthesize', { roundNo: 1, chairSeatId: 's1' })
+  assert.equal(envB.room().seats[0].sessionId, 'codex-1')
+  dynamicB[0].state = 'failed'
+  dynamicB[0].attention = 'error'
+  await envB.h.emit('session.needsUser', { session: { id: 'codex-1', state: 'failed', attention: 'error' }, reason: 'error' })
+  assert.equal(envB.room().seats[0].sessionId, 'codex-3')
+  assert.equal(envB.round().synthesis.replyStatus, 'pending')
+  // 新会话再次出错不得无限重试
+  dynamicB[2].state = 'failed'
+  await envB.h.emit('session.needsUser', { session: { id: 'codex-3', state: 'failed', attention: 'error' }, reason: 'error' })
+  assert.equal(envB.round().synthesis.replyStatus, 'failed')
+  assert.equal(seqB, 3)
+
+  // 场景 C：若 sessions.send 抛错但旧会话实际仍在 running，绝不新建重复会话
+  const envC = setup({
+    sessionsSend({ id }) {
+      if (id === 'codex') {
+        envC.sessions[0].state = 'running'
+        throw new Error('transient rpc timeout')
+      }
+      return { id, delivered: 'sent' }
+    },
+  })
+  await envC.start({ mode: 'discussion' })
+  await envC.end('codex', '首轮甲')
+  await envC.end('pi', '首轮乙')
+  const startsBefore = envC.h.toolCalls.filter(c => c.name === 'start_session').length
+  await envC.ui('round:synthesize', { roundNo: 1, chairSeatId: 's1' })
+  assert.equal(envC.h.toolCalls.filter(c => c.name === 'start_session').length, startsBefore)
+  assert.equal(envC.round().synthesis.replyStatus, 'failed')
+  assert.match(envC.round().synthesis.error, /transient rpc timeout/)
+})
+
+test('席位原会话已处于 failed 态时，不再误报仍在运行：支持自动换新会话继续讨论/总结，并允许连同归档', async () => {
+  let seq = 0
+  const dynamicSessions = [
+    { id: 'codex-1', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-2', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    { id: 'codex-3', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+  ]
+  const { h, ui, start, end, room, round } = setup({
+    sessions: dynamicSessions,
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      return { data: { id: input.agent + '-' + (++seq) } }
+    },
+  })
+  await start({ mode: 'discussion' })
+  await end('codex-1', '第一轮 Codex')
+  await end('pi-2', '第一轮 Pi')
+  // Codex 原会话失败后：MCP 自动选席优先选健康空闲的 Pi
+  dynamicSessions[0].state = 'failed'
+  dynamicSessions[0].attention = 'error'
+  await h.tool('finish_round', { roomId: room().id, action: 'synthesize' })
+  assert.equal(round().synthesis.chairSeatId, 's2')
+  await end('pi-2', '第一轮总结', 3000)
+  // 下一轮继续全员讨论时，failed 的 Codex 自动轮换干净新会话而非阻断全房
+  const r2 = await ui('round:start', { kind: 'discuss', userPrompt: '继续追问' })
+  assert.equal(r2.type, 'room', r2.text)
+  assert.equal(room().seats[0].sessionId, 'codex-3')
+  await end('codex-3', '第二轮新会话回复', 4000)
+  await end('pi-2', '第二轮 Pi 回复', 4000)
+  // 新会话再次 failed 时，带会话归档不再被“仍在运行（状态：failed）”误拦
+  dynamicSessions[2].state = 'failed'
+  const arch = await ui('room:archive', { archiveSessions: true })
+  assert.equal(arch.type, 'room', arch.text)
+  assert.equal(room().archived, true)
+  assert.equal(h.sessionActions.filter(a => a.call === 'sessions.archive').length, 2)
+})
+
+test('盲答发送失败且旧会话仍在运行时强制隔离，避免迟到盲答泄露到后续公开轮；轮换中途重启巡检不偷读旧盲答', async () => {
+  // 场景 A：盲答派发时 sessions.send 抛错但旧会话仍为 running，随后恢复 ready 并开启公开轮时必须轮换新会话
+  let seqA = 0
+  const dynA = [
+    { id: 'codex-1', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-2', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    { id: 'codex-3', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+  ]
+  const envA = setup({
+    sessions: dynA,
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      return { data: { id: input.agent + '-' + (++seqA) } }
+    },
+    sessionsSend({ id }) {
+      if (id === 'codex-1' && envA.round().roundNo === 2) {
+        dynA[0].state = 'running'
+        throw new Error('send timeout while blind running')
+      }
+      return { id, delivered: 'sent' }
+    },
+  })
+  await envA.start({ mode: 'discussion' })
+  await envA.end('codex-1', '首轮甲')
+  await envA.end('pi-2', '首轮乙')
+  // 第 2 轮发盲答，codex-1 发送超时但实际仍在运行
+  await envA.ui('round:start', { kind: 'discuss', blind: true, userPrompt: '盲答问题' })
+  assert.equal(envA.round().seats[0].replyStatus, 'failed')
+  await envA.end('pi-2', '二轮盲答乙', 3000)
+  // codex-1 回到 ready 后立刻开第 3 轮公开轮，必须启动新会话 codex-3，迟到的盲答分片绝不能泄露
+  dynA[0].state = 'ready'
+  await envA.ui('round:start', { kind: 'discuss', userPrompt: '公开轮' })
+  assert.equal(envA.room().seats[0].sessionId, 'codex-3')
+  await envA.output('codex-1', 'LATE BLIND')
+  await envA.output('codex-3', 'PUBLIC')
+  await envA.h.advance(100)
+  assert.doesNotMatch(JSON.stringify(envA.messages('seat:stream')), /LATE BLIND/)
+  await envA.end('codex-3', 'ignored', 4000)
+  await envA.end('pi-2', '公开乙', 4000)
+  assert.equal(envA.round().seats[0].bodyPreview, 'PUBLIC')
+
+  // 场景 B：轮换中途（首次 saveRoom 后、start_session 完成前）插件重启，巡检绝不能把旧盲答当成新公开轮回复
+  const envB1 = setup()
+  await envB1.start({ mode: 'review' })
+  await envB1.end('codex', 'hidden old blind reply', 2000)
+  await envB1.ui('exec:stop')
+  const snapshot = Object.fromEntries(envB1.h.storage.entries())
+  const roomId = envB1.room().id
+  const persistedRoom = snapshot['rt:room:' + roomId]
+  persistedRoom.lastRoundNo = 2
+  persistedRoom.activeRound = 2
+  snapshot['rt:index'].activeRoomId = roomId
+  snapshot['rt:index'].rooms[0].status = 'running'
+  snapshot['rt:round:' + roomId + ':2'] = {
+    roundNo: 2, kind: 'discuss', blind: false, anonymized: false, createdAt: 3000,
+    userPrompt: '公开追问', sourceRound: 1, snapshotId: persistedRoom.snapshotId, briefVersion: 1,
+    seats: [{
+      seatId: 's1', displayLabel: '架构', execId: null, sessionStatus: 'busy', doing: null,
+      replyStatus: 'pending', visibility: 'revealed', bodyId: null, error: null, durationMs: null,
+      deadlineAt: 303000, baselineEndedAt: 2000, targetSessionId: null,
+    }],
+    synthesis: null, settledOutcome: null, cancelledAt: null,
+  }
+  const envB2 = setup({
+    storage: snapshot,
+    sessions: [
+      { id: 'codex', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null, lastTurn: { endedAt: 2500, outcome: 'end_turn', durationMs: 500 } },
+      { id: 'pi', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    ],
+    sessionsRead: () => ({ turns: [{ assistant: 'hidden old blind reply' }] }),
+  })
+  await envB2.h.emit('background.wake', { name: 'watchdog' })
+  await envB2.ui('room:open', { roomId })
+  assert.equal(envB2.round().seats[0].replyStatus, 'failed')
+  assert.equal(envB2.round().seats[0].bodyId, null)
+  assert.doesNotMatch(JSON.stringify(envB2.h.posted), /hidden old blind reply/)
+})
+
+test('状态未知/已有新回合/新建失败/并发争抢配额时安全保留旧绑定与工具拦截；failed 会话可正常确认停止', async () => {
+  // 1. sessions.get 报错（状态未知）时绝不重派，且保留旧会话工具拦截
+  const envGetFail = setup({
+    sessionsSend({ id }) {
+      if (id === 'codex') throw new Error('send timeout')
+      return { id, delivered: 'sent' }
+    },
+  }, [
+    'const origCall = kettu.call',
+    'let sendFailed = false',
+    'kettu.call = async (call, ...args) => {',
+    '  if (call === "sessions.send" && args[0]?.id === "codex") { sendFailed = true; return origCall(call, ...args) }',
+    '  if (call === "sessions.get" && args[0] === "codex" && sendFailed) throw new Error("rpc unavailable")',
+    '  return origCall(call, ...args)',
+    '}',
+  ].join('\n'))
+  await envGetFail.start({ mode: 'discussion' })
+  await envGetFail.end('codex', '首轮甲')
+  await envGetFail.end('pi', '首轮乙')
+  const startsBeforeUnknown = envGetFail.h.toolCalls.filter(c => c.name === 'start_session').length
+  await envGetFail.ui('round:synthesize', { roundNo: 1, chairSeatId: 's1' })
+  assert.equal(envGetFail.h.toolCalls.filter(c => c.name === 'start_session').length, startsBeforeUnknown)
+  assert.equal(envGetFail.room().seats[0].sessionId, 'codex')
+  assert.ok((await envGetFail.h.hook('session.beforeTool', { sessionId: 'codex' })).deny)
+
+  // 2. 旧会话已有新增完成回合后 send 抛错 -> 绝不重复派发；新会话启动失败时保留旧绑定
+  const envNewTurn = setup({
+    sessionsSend({ id }) {
+      if (id === 'codex') {
+        envNewTurn.sessions[0].lastTurn = { endedAt: 3500, outcome: 'end_turn', durationMs: 200 }
+        throw new Error('late transport error')
+      }
+      return { id, delivered: 'sent' }
+    },
+  })
+  await envNewTurn.start({ mode: 'discussion' })
+  await envNewTurn.end('codex', '首轮甲', 2000)
+  await envNewTurn.end('pi', '首轮乙', 2000)
+  const startsBeforeTurn = envNewTurn.h.toolCalls.filter(c => c.name === 'start_session').length
+  await envNewTurn.ui('round:synthesize', { roundNo: 1, chairSeatId: 's1' })
+  assert.equal(envNewTurn.h.toolCalls.filter(c => c.name === 'start_session').length, startsBeforeTurn)
+  assert.equal(envNewTurn.room().seats[0].sessionId, 'codex')
+
+  let rejectStart = false
+  const envStartFail = setup({
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      if (rejectStart) return { failed: true, text: 'quota rejected' }
+      return { data: { id: input.agent } }
+    },
+  })
+  await envStartFail.start({ mode: 'discussion' })
+  await envStartFail.end('codex', '首轮甲')
+  await envStartFail.end('pi', '首轮乙')
+  envStartFail.sessions[0].state = 'failed'
+  rejectStart = true
+  await envStartFail.ui('round:synthesize', { roundNo: 1, chairSeatId: 's1' })
+  assert.equal(envStartFail.room().seats[0].sessionId, 'codex')
+  assert.equal(envStartFail.h.storage.get('rt:sessions').codex.seatId, 's1')
+  assert.match(envStartFail.round().synthesis.error, /quota rejected/)
+
+  // 3. 并发 2 席同时 send 失败且仅剩 1 个 perDay 名额时，只重建 1 席、另 1 席保留旧绑定
+  let seqQ = 0
+  let failSendQ = false
+  let perDayLeft = 3
+  const dynQ = [
+    { id: 'codex-1', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-2', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    { id: 'codex-3', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+  ]
+  const envQuota = setup({
+    sessions: dynQ,
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      perDayLeft--
+      return { data: { id: input.agent + '-' + (++seqQ) } }
+    },
+    sessionsSend({ id }) {
+      if (failSendQ) throw new Error('thread-store conflict on ' + id)
+      return { id, delivered: 'sent' }
+    },
+  }, [
+    'const origCall = kettu.call',
+    'let startsSeen = 0',
+    'kettu.call = async (call, ...args) => {',
+    '  if (call === "tools.call" && args[0] === "start_session") startsSeen++',
+    '  if (call === "sessions.limits") return { atOnce: null, perDay: 3, working: 0, startedToday: startsSeen, widestMode: "default" }',
+    '  return origCall(call, ...args)',
+    '}',
+  ].join('\n'))
+  await envQuota.start({ mode: 'discussion' })
+  await envQuota.end('codex-1', '首轮甲')
+  await envQuota.end('pi-2', '首轮乙')
+  failSendQ = true
+  await envQuota.ui('round:start', { kind: 'discuss', userPrompt: '并发冲突测试' })
+  const newStarts = envQuota.h.toolCalls.filter(c => c.name === 'start_session')
+  assert.equal(newStarts.length, 3)
+  assert.equal(perDayLeft, 0)
+  assert.equal(envQuota.room().seats[0].sessionId, 'codex-3')
+  assert.equal(envQuota.room().seats[1].sessionId, 'pi-2')
+  assert.equal(envQuota.round().seats[1].replyStatus, 'failed')
+
+  // 4. 停止已进入 failed（非运行）的会话后立即确认停止，不卡在 stop_unknown
+  const envStop = setup()
+  await envStop.start({ mode: 'discussion' })
+  envStop.sessions[0].state = 'failed'
+  envStop.sessions[1].state = 'failed'
+  await envStop.ui('exec:stop')
+  assert.equal(envStop.round().seats[0].sessionStatus, 'idle')
+  assert.equal(envStop.round().seats[1].sessionStatus, 'idle')
+  assert.equal(envStop.h.storage.get('rt:index').activeRoomId, null)
+  assert.equal((await envStop.ui('room:archive', { archiveSessions: true })).type, 'room')
+})
+
+test('异步休眠恢复严格校验实时状态、发送后 30 秒窗口、重启不误重建；自动选席跳过不可查会话', async () => {
+  // 1. 发送本身耗时 31s 后返回，紧接着失败仍在 30s 窗口内可恢复；若实时状态已恢复 ready，迟到 failed 事件不触发重建
+  let seqW = 0
+  const dynW = [
+    { id: 'codex-1', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-2', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    { id: 'codex-3', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+  ]
+  const envW = setup({
+    sessions: dynW,
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      return { data: { id: input.agent + '-' + (++seqW) } }
+    },
+  }, [
+    'const origCall = kettu.call',
+    'kettu.call = async (call, ...args) => {',
+    '  if (call === "sessions.send" && args[0]?.id === "codex-1") await new Promise(r => setTimeout(r, 31000))',
+    '  return origCall(call, ...args)',
+    '}',
+  ].join('\n'))
+  await envW.start({ mode: 'discussion' })
+  await envW.end('codex-1', '首轮甲')
+  await envW.end('pi-2', '首轮乙')
+  dynW[0].state = 'closed'
+  const synthReq = envW.ui('round:synthesize', { roundNo: 1, chairSeatId: 's1' })
+  await tick()
+  await envW.h.advance(31000)
+  await synthReq
+  // 先发一个迟到的 failed 事件但实时状态已是健康 ready -> 绝不重建且不误杀健康任务，后续真实总结照常收卷
+  dynW[0].state = 'ready'
+  await envW.h.emit('session.needsUser', { session: { id: 'codex-1', state: 'failed' }, reason: 'error' })
+  assert.equal(envW.room().seats[0].sessionId, 'codex-1')
+  assert.equal(envW.round().synthesis.replyStatus, 'pending')
+  await envW.end('codex-1', '健康任务最终总结', 4000)
+  assert.equal(envW.round().synthesis.replyStatus, 'replied')
+  assert.equal(envW.round().synthesis.summary, '健康任务最终总结')
+  // 重新在健康未输出且实时确实 failed 时才恢复（重启场景先单独测试）
+  const dynW2 = [
+    { id: 'codex-1', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-2', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    { id: 'codex-3', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+  ]
+  let seqW2 = 0
+  const envW2 = setup({
+    sessions: dynW2,
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      const id = input.agent + '-' + (++seqW2)
+      return { data: { id } }
+    },
+  }, [
+    'const origCall = kettu.call',
+    'kettu.call = async (call, ...args) => {',
+    '  if (call === "sessions.send" && args[0]?.id === "codex-1") await new Promise(r => setTimeout(r, 31000))',
+    '  return origCall(call, ...args)',
+    '}',
+  ].join('\n'))
+  await envW2.start({ mode: 'discussion' })
+  await envW2.end('codex-1', '首轮甲')
+  await envW2.end('pi-2', '首轮乙')
+  dynW2[0].state = 'closed'
+  const synthReq2 = envW2.ui('round:synthesize', { roundNo: 1, chairSeatId: 's1' })
+  await tick()
+  await envW2.h.advance(31000)
+  await synthReq2
+  dynW2[0].state = 'failed'
+  await envW2.h.emit('session.needsUser', { session: { id: 'codex-1', state: 'failed' }, reason: 'error' })
+  assert.equal(envW2.room().seats[0].sessionId, 'codex-3')
+  assert.equal(envW2.round().synthesis.replyStatus, 'pending')
+
+  // 2. 已收到 reply 后插件重启，内存候选清空，收到 error 事件不得误判零输出去重建
+  const envR1 = setup()
+  await envR1.start({ mode: 'discussion' })
+  await envR1.end('codex', '首轮甲')
+  await envR1.end('pi', '首轮乙')
+  envR1.sessions[0].state = 'closed'
+  await envR1.ui('round:synthesize', { roundNo: 1, chairSeatId: 's1' })
+  await envR1.output('codex', '已产出部分正文')
+  const snap = Object.fromEntries(envR1.h.storage.entries())
+  const envR2 = setup({
+    storage: snap,
+    sessions: [
+      { id: 'codex', agent: 'codex', mode: 'read-only', state: 'failed', attention: 'error', projectKey: null },
+      { id: 'pi', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    ],
+  })
+  await envR2.h.emit('session.needsUser', { session: { id: 'codex', state: 'failed' }, reason: 'error' })
+  assert.equal(envR2.h.toolCalls.filter(c => c.name === 'start_session').length, 0)
+  assert.equal(envR2.round().synthesis.replyStatus, 'failed')
+
+  // 3. firstIdleChair 跳过查询失败的会话，选择明确可轮换的 failed 席位
+  const envChairSeed = setup()
+  await envChairSeed.start({ mode: 'discussion' })
+  await envChairSeed.end('codex', '观点甲')
+  await envChairSeed.end('pi', '观点乙')
+  const chairSnap = Object.fromEntries(envChairSeed.h.storage.entries())
+  const cRoomId = envChairSeed.room().id
+  const envChair = setup({
+    storage: chairSnap,
+    sessions: [
+      { id: 'pi', agent: 'pi', mode: null, state: 'failed', attention: 'error', projectKey: null },
+    ],
+  })
+  await envChair.h.tool('finish_round', { roomId: cRoomId, action: 'synthesize' })
+  assert.equal(envChair.round().synthesis.chairSeatId, 's2')
+})
+
+test('巡检抢先收卷盲答、运行中盲答防释放拦截、换绑半途中断自愈及并发配额不重复扣减', async () => {
+  // 1. 巡检抢先以 cancelled 结算盲答轮后立即开公开轮，强制轮换避免迟到盲答泄露
+  let seqP = 0
+  const dynP = [
+    { id: 'codex-1', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-2', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    { id: 'codex-3', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+  ]
+  const envP = setup({
+    sessions: dynP,
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      return { data: { id: input.agent + '-' + (++seqP) } }
+    },
+  })
+  await envP.start({ mode: 'review' })
+  await envP.end('pi-2', '盲答乙', 2000)
+  dynP[0].lastTurn = { endedAt: 2100, outcome: 'cancelled', durationMs: 100 }
+  await envP.h.advance(60000)
+  assert.equal(envP.round().seats[0].replyStatus, 'failed')
+  // 若 codex-1 仍在 running，下一轮轮换必须拒绝且不能解除旧会话工具拦截
+  dynP[0].state = 'running'
+  const blocked = await envP.ui('round:start', { kind: 'discuss', userPrompt: '公开轮' })
+  assert.equal(blocked.tone, 'danger')
+  assert.ok((await envP.h.hook('session.beforeTool', { sessionId: 'codex-1' })).deny)
+  // 确认停止后再开公开轮：轮换至 codex-3，旧盲答迟到分片绝不泄露
+  dynP[0].state = 'ready'
+  await envP.ui('round:start', { kind: 'discuss', userPrompt: '公开轮' })
+  assert.equal(envP.room().seats[0].sessionId, 'codex-3')
+  await envP.output('codex-1', 'BLIND LATE')
+  await envP.output('codex-3', 'PUBLIC')
+  await envP.h.advance(100)
+  assert.doesNotMatch(JSON.stringify(envP.messages('seat:stream')), /BLIND LATE/)
+  await envP.end('codex-3', 'ignored', 4000)
+  await envP.end('pi-2', '公开乙', 4000)
+  assert.equal(envP.round().seats[0].bodyPreview, 'PUBLIC')
+
+  // 2. 换绑持久化半途中断（round 指向新会话而 room/rt:sessions 仍指旧会话）重启后，巡检自动修复登记表并完成收卷
+  const envSplitSeed = setup()
+  await envSplitSeed.start({ mode: 'discussion' })
+  await envSplitSeed.end('codex', '首轮甲', 2000)
+  await envSplitSeed.end('pi', '首轮乙', 2000)
+  const splitSnap = Object.fromEntries(envSplitSeed.h.storage.entries())
+  const sRoomId = envSplitSeed.room().id
+  splitSnap['rt:room:' + sRoomId].activeRound = 1
+  splitSnap['rt:index'].activeRoomId = sRoomId
+  splitSnap['rt:index'].rooms[0].status = 'running'
+  splitSnap['rt:round:' + sRoomId + ':1'].synthesis = {
+    seatId: 's1', displayLabel: '架构', execId: 'exec_split', sessionStatus: 'busy', doing: null,
+    replyStatus: 'pending', visibility: 'revealed', bodyId: null, error: null, durationMs: null,
+    deadlineAt: 303000, baselineEndedAt: 0, targetSessionId: 'codex-2',
+  }
+  const envSplit = setup({
+    storage: splitSnap,
+    sessions: [
+      { id: 'codex', agent: 'codex', mode: 'read-only', state: 'failed', projectKey: null },
+      { id: 'codex-2', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null,
+        lastTurn: { endedAt: 3500, outcome: 'end_turn', durationMs: 400 } },
+      { id: 'pi', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    ],
+    sessionsRead: ({ id }) => ({ turns: [{ assistant: id === 'codex-2' ? '修复后的总结正文' : '' }] }),
+  })
+  await envSplit.h.emit('background.wake', { name: 'watchdog' })
+  await envSplit.ui('room:open', { roomId: sRoomId })
+  assert.equal(envSplit.room().seats[0].sessionId, 'codex-2')
+  assert.equal(envSplit.round().synthesis.replyStatus, 'replied')
+  assert.equal(envSplit.round().synthesis.summary, '修复后的总结正文')
+  assert.ok((await envSplit.h.hook('session.beforeTool', { sessionId: 'codex-2' })).deny)
+
+  // 3. 剩余 2 个 perDay 名额且宿主立即计入 startedToday 但延迟返回新 ID 时，两席并发兜底均成功重建（不重复扣减）
+  let seqD = 0
+  let failD = false
+  const dynD = [
+    { id: 'codex-1', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-2', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+    { id: 'codex-3', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null },
+    { id: 'pi-4', agent: 'pi', mode: null, state: 'ready', projectKey: null },
+  ]
+  const envD = setup({
+    sessions: dynD,
+    toolsCall({ name, input }) {
+      if (name === 'list_agents') return { data: agents }
+      return { data: { id: input.agent + '-' + (++seqD) } }
+    },
+    sessionsSend({ id }) {
+      if (failD) throw new Error('thread-store conflict on ' + id)
+      return { id, delivered: 'sent' }
+    },
+  }, [
+    'const origCall = kettu.call',
+    'let startsSeen = 0',
+    'kettu.call = async (call, ...args) => {',
+    '  if (call === "tools.call" && args[0] === "start_session") {',
+    '    startsSeen++',
+    '    await new Promise(r => setTimeout(r, 10))',
+    '  }',
+    '  if (call === "sessions.limits") return { atOnce: null, perDay: 4, working: 0, startedToday: startsSeen, widestMode: "default" }',
+    '  return origCall(call, ...args)',
+    '}',
+  ].join('\n'))
+  const startD = envD.start({ mode: 'discussion' })
+  await tick()
+  await envD.h.advance(20)
+  await startD
+  await envD.end('codex-1', '首轮甲')
+  await envD.end('pi-2', '首轮乙')
+  failD = true
+  const r2D = envD.ui('round:start', { kind: 'discuss', userPrompt: '双席并发兜底' })
+  await tick()
+  await envD.h.advance(30)
+  await r2D
+  assert.equal(envD.room().seats[0].sessionId, 'codex-3')
+  assert.equal(envD.room().seats[1].sessionId, 'pi-4')
+  assert.equal(envD.round().seats[0].replyStatus, 'pending')
+  assert.equal(envD.round().seats[1].replyStatus, 'pending')
 })

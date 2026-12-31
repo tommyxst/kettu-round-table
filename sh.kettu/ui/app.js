@@ -2206,6 +2206,21 @@ function buildSynthesisCard(room, round) {
   } else if (syn.error && !finalMarkdown) {
     const box = makeEl('div', 'msg-state-box is-danger')
     box.append(makeEl('span', '', `总结生成失败：${syn.error}`))
+    const errActions = makeEl('div', 'msg-actions')
+    const chairCfg = syn.chairSeatId ? getSeatConfig(room, syn.chairSeatId) : null
+    if (chairCfg?.sessionId) {
+      const focusBtn = makeEl('button', 'btn btn-secondary btn-xs', '查看席位会话')
+      focusBtn.type = 'button'
+      focusBtn.addEventListener('click', () => send({ type: 'seat:focus', roomId: room.id, seatId: syn.chairSeatId }))
+      errActions.append(focusBtn)
+    }
+    if (!room.archived && !isRoomAnyRunning(state.rounds) && !getOtherActiveRoom()) {
+      const retryBtn = makeEl('button', 'btn btn-secondary btn-xs', '重新生成总结')
+      retryBtn.type = 'button'
+      retryBtn.addEventListener('click', () => openSynthesizeDialog(round.roundNo))
+      errActions.append(retryBtn)
+    }
+    if (errActions.childNodes.length > 0) box.append(errActions)
     card.append(box)
   } else if (finalMarkdown) {
     const mdEl = makeEl('div', 'md-content')

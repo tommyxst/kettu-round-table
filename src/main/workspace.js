@@ -99,8 +99,9 @@ function fallbackProjectName(title, brief) {
 
 function cleanProjectDisplayName(raw) {
   if (typeof raw !== 'string') return ''
-  // 跳过 Harness 自动注入的独立系统提示行（如 [Codex 配置警告]、[Keeping computer awake...]）
-  const line = raw.split(/\r?\n/).map(s => s.trim())
+  // 跳过 Harness 自动注入的工具块与独立系统提示行（如 [Codex 配置警告]、[Keeping computer awake...]）
+  const stripped = stripReadArtifacts(raw)
+  const line = stripped.split(/\r?\n/).map(s => s.trim())
     .find(s => s && !/^\[[^\]]+\]$/.test(s)) || ''
   const cleaned = line
     .replace(/^[#*\s`"'「」『』《》【】]+/, '')

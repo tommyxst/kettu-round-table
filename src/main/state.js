@@ -130,7 +130,7 @@ async function projectRoom(room, open = false) {
   }
   return {
     type: 'room', open, rounds,
-    room: { ...info, brief, seats: seats.map(({ mode, lastSettledEndedAt, ...seat }) => seat) },
+    room: { ...info, brief, seats: seats.map(({ mode, lastSettledEndedAt, drainingBlindSessionId, ...seat }) => seat) },
   }
 }
 

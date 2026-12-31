@@ -130,11 +130,18 @@ async function command(message, frame = null, params = {}) {
       const round = room.activeRound && await getRound(room.id, room.activeRound)
       if (round) {
         const task = roundTasks(round).find(t => t.seatId === seatId && t.sessionStatus !== 'idle')
-        if (task) failTask(task, '已解除绑定', 'cancelled')
+        if (task) {
+          drainingBlindSessions.delete(seat.sessionId)
+          drainedBlindSessions.delete(seat.sessionId)
+          invalidateStream(seat.sessionId)
+          clearStreamEntries(seat.sessionId, round.roundNo, task.execId)
+          failTask(task, '已解除绑定', 'cancelled')
+        }
         settleRound(round)
       }
       seat.sessionId = null
       seat.lastSettledEndedAt = 0
+      seat.drainingBlindSessionId = null
       await saveRoom(room, round)
       break
     }
@@ -156,12 +163,19 @@ kettu.on('session.permissionRequested', async event => {
   const result = await guardTool(event, false)
   if (result?.deny) return { deny: result.deny }
 })
-kettu.on('session.output', event => withLock(() => handleSession('output', event)))
+kettu.on('session.output', event => {
+  const captured = captureOutputBinding(event.sessionId)
+  if (captured === undefined) return
+  return withLock(() => handleSession('output', event, captured))
+})
 kettu.on('session.activityChanged', event => withLock(() => handleSession('activityChanged', event)))
 kettu.on('session.turnEnded', event => {
   const resolve = namingSessions.get(event.session.id)
   if (resolve) return resolve(event.outcome)
-  return withLock(() => handleSession('turnEnded', event))
+  if (drainingBlindSessions.delete(event.session.id)) drainedBlindSessions.add(event.session.id)
+  const captured = captureOutputBinding(event.session.id)
+  if (captured === undefined) return
+  return withLock(() => handleSession('turnEnded', event, captured))
 })
 kettu.on('session.needsUser', event => {
   const resolve = event.reason === 'error' && namingSessions.get(event.session.id)
@@ -171,6 +185,7 @@ kettu.on('session.needsUser', event => {
 kettu.on('session.archived', event => {
   const resolve = namingSessions.get(event.session.id)
   if (resolve) return resolve('archived')
+  if (drainingBlindSessions.delete(event.session.id)) drainedBlindSessions.add(event.session.id)
   return withLock(() => handleSession('archived', event))
 })
 kettu.on('background.wake', ({ name }) => {

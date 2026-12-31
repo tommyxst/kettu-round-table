@@ -74,23 +74,20 @@ async function saveRoom(room, round = null) {
         room.workspaceError = '第 ' + round.roundNo + ' 轮归档失败：' + error.message
       }
     }
-    await save(roundKey(room.id, round.roundNo), round)
     const tasks = roundTasks(round)
     room.activeRound = tasks.some(t => t.sessionStatus !== 'idle') ? round.roundNo : null
     room.attentionCount = tasks.filter(t => ['waiting_user', 'stop_unknown'].includes(t.sessionStatus)
       || ['failed', 'missing'].includes(t.replyStatus)).length
   }
   room.updatedAt = now()
+  // 先落盘 room 与会话登记表（保证工具拦截与归属校验生效），再落盘 round 与索引，避免换绑中途重启失管。
   await save(roomKey(room.id), room)
+  await syncSessionRegistry(room, false)
+  if (round) await save(roundKey(room.id, round.roundNo), round)
   await updateIndex(room)
 }
 
-async function updateIndex(room, deleting = false) {
-  const index = await readIndex()
-  const list = index.rooms.filter(r => r.id !== room.id)
-  if (!deleting) list.unshift(roomSummary(room))
-  const next = makeIndex(list)
-  await save('rt:index', next)
+async function syncSessionRegistry(room, deleting = false) {
   const sessions = await readIndex('rt:sessions')
   for (const id of Object.keys(sessions)) {
     if (sessions[id].roomId === room.id) delete sessions[id]
@@ -100,6 +97,15 @@ async function updateIndex(room, deleting = false) {
   }
   await save('rt:sessions', sessions)
   ownedSessions = new Map(Object.entries(sessions))
+}
+
+async function updateIndex(room, deleting = false) {
+  const index = await readIndex()
+  const list = index.rooms.filter(r => r.id !== room.id)
+  if (!deleting) list.unshift(roomSummary(room))
+  const next = makeIndex(list)
+  await save('rt:index', next)
+  if (deleting) await syncSessionRegistry(room, true)
   if (next.activeRoomId !== index.activeRoomId) await syncWatchdog(next.activeRoomId)
 }
 

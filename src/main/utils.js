@@ -13,6 +13,259 @@ async function newId(prefix) {
 
 const now = () => Date.now()
 
+const kettuNoticeLine = /^\[(?:\.\.\. earlier steps omitted \.\.\.|\d+ tool calls? omitted in this turn|started a sub-session|Codex (?:配置警告|config warning)|Keeping computer awake \([^)\r\n]+\)\.?|Released [^\r\n]+ \(agent finished\)\.?|deja (?:recalled|is indexing) [^\r\n]+)\]$/
+const toolHeaderLine = /^\[tool: .+ \((?:pending|in_progress|completed|failed|cancelled)\)\]$/
+const kettuNoticePrefixes = [
+  '[... earlier steps omitted ...]',
+  '[started a sub-session]',
+  '[Codex 配置警告]',
+  '[Codex config warning]',
+  '[Keeping computer awake (',
+  '[Released ',
+  '[deja recalled ',
+  '[deja is indexing ',
+]
+
+function isPendingNoticePrefix(line) {
+  const trimmed = line.trimStart()
+  if (!trimmed.startsWith('[') || trimmed.includes(']')) return false
+  if (kettuNoticePrefixes.some(p => p.startsWith(trimmed) || trimmed.startsWith(p))) return true
+  const m = trimmed.match(/^\[(\d+)(.*)$/)
+  return Boolean(m && (' tool calls omitted in this turn]'.startsWith(m[2]) || ' tool call omitted in this turn]'.startsWith(m[2])))
+}
+
+function findBoundaryEnds(text, start, maxChars) {
+  const ends = []
+  const limit = Math.min(text.length, start + maxChars)
+  let idx = start
+  while (idx < limit) {
+    const sep = text.indexOf('\n\n', idx)
+    if (sep < 0 || sep > limit) {
+      if (text.length <= limit) ends.push(text.length)
+      break
+    }
+    ends.push(sep)
+    idx = sep + 2
+  }
+  return ends
+}
+
+function skipBlankLines(text, pos) {
+  while (pos < text.length && text[pos] === '\n') pos++
+  return pos
+}
+
+function hasToolHeader(text) {
+  return typeof text === 'string' && /^\[tool: .+ \((?:pending|in_progress|completed|failed|cancelled)\)\]$/m.test(text)
+}
+
+function matchVerifiedToolOutputEnd(text, start, tool) {
+  const rawOut = String(tool.output ?? '').replace(/\r\n/g, '\n')
+  const candidates = []
+  if (rawOut.length > 0) {
+    candidates.push(rawOut)
+    const trimmedEnd = rawOut.trimEnd()
+    if (trimmedEnd.length > 0 && trimmedEnd !== rawOut) candidates.push(trimmedEnd)
+    const trimmed = rawOut.trim()
+    if (trimmed.length > 0 && !candidates.includes(trimmed)) candidates.push(trimmed)
+  }
+  if (!candidates.length) {
+    return start >= text.length || text[start] === '\n' ? start : -1
+  }
+  if (start >= text.length) return -1
+  for (const out of candidates) {
+    if (text.startsWith(out, start) && (start + out.length === text.length || text.startsWith('\n\n', start + out.length))) {
+      return start + out.length
+    }
+  }
+  const maxOutLen = Math.max(...candidates.map(c => c.length))
+  const searchLimit = Math.min(1024, Math.max(360, maxOutLen + 16))
+  const ends = findBoundaryEnds(text, start, searchLimit)
+  // 优先选最长可信截断边界，避免输出前段自然包含 '...' 时过早截停或误匹配正文短引用。
+  for (let i = ends.length - 1; i >= 0; i--) {
+    const end = ends[i]
+    const cand = text.slice(start, end)
+    if (!cand.endsWith('...')) continue
+    const prefix = cand.slice(0, -3)
+    if (!prefix) continue
+    const bytes = utf8ByteLength(cand)
+    const matched = candidates.some(out => {
+      if (out.startsWith(cand) && bytes < 290) return false
+      if (!(out.startsWith(prefix) || out.startsWith(prefix.trimEnd()))) return false
+      return bytes >= 290 || prefix.length >= Math.min(16, Math.ceil(out.length / 2))
+    })
+    if (matched) return end
+  }
+  return -1
+}
+
+function matchUnverifiedToolOutputEnd(text, start, allowCrossParagraph = false) {
+  if (start >= text.length || text[start] === '\n') return start
+  const ends = findBoundaryEnds(text, start, 340)
+  // 仅在已知前置省略工具段内允许跨空行匹配 Kettu 的 300 字节 '...' 截断；缺失 tools 元数据时绝不跨段吞并正文。
+  if (allowCrossParagraph) {
+    for (const end of ends) {
+      const slice = text.slice(start, end)
+      const bytes = utf8ByteLength(slice)
+      if (bytes > 305) break
+      if (slice.endsWith('...') && bytes >= 294) return end
+    }
+  }
+  if (ends.length && utf8ByteLength(text.slice(start, ends[0])) <= 310) return ends[0]
+  return -1
+}
+
+function hasLaterVerifiedToolSequence(text, fromPos, toolList) {
+  if (!toolList.length) return false
+  let pos = fromPos
+  let idx = 0
+  let atBlockStart = true
+  let fenceChar = ''
+  let fenceLen = 0
+  while (pos < text.length && idx < toolList.length) {
+    const nl = text.indexOf('\n', pos)
+    const lineEnd = nl < 0 ? text.length : nl
+    const line = text.slice(pos, lineEnd)
+    const nextPos = nl < 0 ? text.length : nl + 1
+    if (fenceChar) {
+      const close = line.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/)
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+        fenceChar = ''
+        fenceLen = 0
+      }
+      pos = nextPos
+      atBlockStart = false
+      continue
+    }
+    if (atBlockStart && toolHeaderLine.test(line)) {
+      const t = toolList[idx]
+      if ('[tool: ' + t.title + ' (' + t.status + ')]' === line) {
+        const end = matchVerifiedToolOutputEnd(text, nextPos, t)
+        if (end >= 0) {
+          idx++
+          pos = skipBlankLines(text, end)
+          atBlockStart = true
+          continue
+        }
+      }
+    }
+    const open = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/)
+    if (open) {
+      fenceChar = open[1][0]
+      fenceLen = open[1].length
+    }
+    atBlockStart = line === ''
+    pos = nextPos
+  }
+  return idx === toolList.length
+}
+
+function trimEdgeBlankLines(text) {
+  const cleaned = text.replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '')
+  return cleaned.trim() ? cleaned : ''
+}
+
+function stripReadArtifacts(raw, tools = null, toolsOmitted = 0, stripTools = true, streaming = false) {
+  const text = String(raw ?? '').replace(/\r\n/g, '\n')
+  if (!text.trim()) return ''
+  const hasVerifiedTools = Array.isArray(tools)
+  const toolList = hasVerifiedTools ? tools : []
+  let omittedRemaining = hasVerifiedTools ? Math.max(0, Number(toolsOmitted) || 0) : Infinity
+  const kept = []
+  let pos = 0
+  let atBlockStart = true
+  let fenceChar = ''
+  let fenceLen = 0
+  let toolCursor = 0
+
+  while (pos < text.length) {
+    const nl = text.indexOf('\n', pos)
+    const lineEnd = nl < 0 ? text.length : nl
+    const line = text.slice(pos, lineEnd)
+    const nextPos = nl < 0 ? text.length : nl + 1
+
+    if (fenceChar) {
+      kept.push(line)
+      const close = line.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/)
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+        fenceChar = ''
+        fenceLen = 0
+      }
+      pos = nextPos
+      atBlockStart = false
+      continue
+    }
+
+    if (kettuNoticeLine.test(line.trim())) {
+      pos = skipBlankLines(text, nextPos)
+      atBlockStart = true
+      continue
+    }
+
+    if (streaming && nl < 0 && isPendingNoticePrefix(line)) {
+      pos = nextPos
+      continue
+    }
+
+    if (stripTools && atBlockStart && toolHeaderLine.test(line)) {
+      let matchedEnd = -1
+      let matchedIdx = -1
+      for (let i = toolCursor; i < toolList.length; i++) {
+        const t = toolList[i]
+        if ('[tool: ' + t.title + ' (' + t.status + ')]' !== line) continue
+        const end = matchVerifiedToolOutputEnd(text, nextPos, t)
+        if (end >= 0) {
+          matchedEnd = end
+          matchedIdx = i
+          break
+        }
+      }
+      if (matchedEnd >= 0) {
+        // 若仍处于前置省略区间且后续完整保留了 toolList 后缀，优先将当前重复块计入 omittedRemaining，避免提前消费已知工具。
+        if (toolCursor === 0 && omittedRemaining > 0 && hasLaterVerifiedToolSequence(text, skipBlankLines(text, matchedEnd), toolList)) {
+          omittedRemaining--
+        } else {
+          toolCursor = matchedIdx + 1
+        }
+        pos = skipBlankLines(text, matchedEnd)
+        atBlockStart = true
+        continue
+      }
+      // 仅在尚未进入已知工具序列且仍有被省略额度时（或无 tools 元数据时），才允许启发式剥离。
+      const canStripUnmatched = !hasVerifiedTools || (toolCursor === 0 && omittedRemaining > 0)
+      if (canStripUnmatched) {
+        const end = matchUnverifiedToolOutputEnd(text, nextPos, hasVerifiedTools && toolCursor === 0 && omittedRemaining > 0)
+        if (end >= 0) {
+          if (hasVerifiedTools) omittedRemaining--
+          pos = skipBlankLines(text, end)
+          atBlockStart = true
+          continue
+        }
+      }
+    }
+
+    const open = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/)
+    if (open) {
+      fenceChar = open[1][0]
+      fenceLen = open[1].length
+    }
+    if (line === '' && kept.length && kept[kept.length - 1] === '') {
+      pos = nextPos
+      atBlockStart = true
+      continue
+    }
+    kept.push(line)
+    atBlockStart = line === ''
+    pos = nextPos
+  }
+
+  return trimEdgeBlankLines(kept.join('\n'))
+}
+
+function stripSystemNotices(raw, streaming = false) {
+  return stripReadArtifacts(raw, null, 0, false, streaming)
+}
+
 function parseReply(text) {
   const core = text.split(/^##[ \t]*核心结论[ \t]*[：:]?[ \t]*\r?$/m)[1]
   const summary = core?.split(/^#{1,2}\s/m)[0].trim() || text.trim().split(/\r?\n\s*\r?\n/)[0]

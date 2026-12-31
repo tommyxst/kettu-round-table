@@ -141,12 +141,16 @@ exports.send_followup = async (args, ctx) => {
 }
 
 async function firstIdleChair(room) {
+  let fallbackFailed = null
   for (const seat of room.seats) {
     if (!seat.sessionId) return seat.seatId
     await assertOwnedSession(seat.sessionId, room.id, seat.seatId)
-    const session = await kettu.call('sessions.get', seat.sessionId)
-    if (session && !session.archived && idle(session)) return seat.seatId
+    const session = await kettu.call('sessions.get', seat.sessionId).catch(() => null)
+    if (!session || session.archived) continue
+    if (idle(session) && session.attention !== 'error') return seat.seatId
+    if (isFailedSession(session)) fallbackFailed ??= seat.seatId
   }
+  if (fallbackFailed) return fallbackFailed
   throw new Error('目前没有空闲席位可以总结，请稍后再试')
 }
 
