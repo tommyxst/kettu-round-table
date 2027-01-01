@@ -2,7 +2,21 @@
 let ownedSessions
 
 async function ownerOf(id) {
-  if (!ownedSessions) ownedSessions = new Map(Object.entries(await readIndex('rt:sessions')))
+  if (!ownedSessions) {
+    const [sessions, index] = await Promise.all([readIndex('rt:sessions'), load('rt:index')])
+    const owners = new Map(Object.entries(sessions))
+    // 换绑时房间先落盘。首个权限请求不能等巡检，也不能在这里触发旧房间迁移。
+    const activeRoom = index?.activeRoomId && await load(roomKey(index.activeRoomId))
+    if (activeRoom) {
+      for (const [sessionId, owner] of owners) {
+        if (owner.roomId === activeRoom.id) owners.delete(sessionId)
+      }
+      for (const [sessionId, owner] of bindings(activeRoom)) {
+        if (!owners.has(sessionId)) owners.set(sessionId, owner)
+      }
+    }
+    ownedSessions ??= owners
+  }
   return ownedSessions.get(id)
 }
 
@@ -44,11 +58,5 @@ async function guardTool({ sessionId, request }, before) {
   if (!paths.length || paths.length !== request.paths.length) {
     const reason = '没有提供明确的项目路径，请核对访问范围'
     return before ? { ask: reason } : { deny: reason }
-  }
-  if (before && request.kind === 'search') {
-    const clean = path => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-    if (paths.some(p => clean(p) === '.' || clean(p) === clean(owner.projectPath))) {
-      return { ask: '即将搜索整个项目，请确认范围' }
-    }
   }
 }

@@ -65,9 +65,10 @@ async function prepareRoom(input, catalog) {
       return {
         seatId: 's' + (i + 1), label: field(s.label, '席位名称', 80), agent, model, effort, role,
         personaPrompt: field(s.personaPrompt, '席位要求', 4000, true) || null,
-        sessionId: null, muted: false, mode, lastSettledEndedAt: 0,
-        guardLabel: !scoped ? '仅看题面，禁用工具' : workspaceMode === 'new' ? '新建工作区只读 + 路径拦截'
-          : mode === 'read-only' ? '只读模式 + 路径拦截' : '项目内读搜拦截',
+        sessionId: null, muted: false, mode, lastSettledEndedAt: 0, taintedSessionId: null,
+        guardLabel: !scoped ? '仅看题面，禁用工具' : workspaceMode === 'new'
+          ? (mode === 'read-only' ? '新建工作区只读模式' : '新建工作区读搜约束')
+          : mode === 'read-only' ? '只读模式 + 权限边界检查' : '项目内读搜约束（应用层）',
       }
     }),
   }
@@ -106,13 +107,55 @@ function settleRound(round) {
   }
 }
 
+const SAFE_SESSION_PHASES = new Set([
+  'thinking', 'execute', 'read', 'search', 'fetch', 'edit', 'writing',
+  'compacting', 'approval', 'question', 'working', 'waiting_background', 'waiting_model',
+])
+
+function safeDoing(doing) {
+  return typeof doing === 'string' && SAFE_SESSION_PHASES.has(doing) ? doing : null
+}
+
+function sanitizeHiddenError(task) {
+  if (!task?.error) return null
+  if (task.sessionStatus === 'stop_unknown') return '尚未确认会话已停止'
+  if (task.replyStatus === 'missing') return '席位未返回有效正文'
+  if (task.replyStatus === 'cancelled') return null
+  const text = String(task.error)
+  if (text.startsWith('等待确认已超过')) return '等待确认已超时'
+  if (text.startsWith('席位回复超时')) return '席位回复超时'
+  if (text.startsWith('会话已被归档')) return '会话已归档'
+  if (text.startsWith('会话已中断')) return '会话已中断'
+  if (text.startsWith('会话未能完成启动')) return '会话未能完成启动'
+  if (text.startsWith('会话绑定状态未同步')) return '会话绑定未同步'
+  if (text.startsWith('原休眠会话唤醒失败')) return '休眠会话唤醒失败'
+  if (text.startsWith('席位启动失败')) return '席位启动失败'
+  if (text.startsWith('原会话出错') || text.startsWith('会话出现错误')) return '席位会话出错'
+  return '席位执行失败'
+}
+
+/** @returns {any} */
+function projectPublicTask(task) {
+  const { seatId, displayLabel, sessionStatus, replyStatus, visibility, durationMs } = task
+  const doing = safeDoing(task.doing)
+  if (visibility === 'hidden') {
+    return {
+      seatId, displayLabel, sessionStatus, doing, replyStatus, visibility, durationMs,
+      error: sanitizeHiddenError(task),
+    }
+  }
+  const { error = null, bodyId = null, summary = null, stance = null, bodyPreview = null, bodyChars = 0 } = task
+  return {
+    seatId, displayLabel, sessionStatus, doing, replyStatus, visibility, durationMs, error,
+    bodyId, summary, stance, bodyPreview, bodyChars,
+  }
+}
+
 /** @returns {any} */
 function projectTask(task) {
-  const { seatId, displayLabel, sessionStatus, doing, replyStatus, visibility, durationMs, error, execId } = task
-  const result = { seatId, displayLabel, sessionStatus, doing, replyStatus, visibility, durationMs, error, execId }
-  if (visibility === 'hidden') return result
-  const { bodyId, summary = null, stance = null, bodyPreview = null, bodyChars = 0 } = task
-  return { ...result, bodyId, summary, stance, bodyPreview, bodyChars }
+  const result = projectPublicTask(task)
+  result.execId = task.execId ?? null
+  return result
 }
 
 async function projectRoom(room, open = false) {
@@ -130,7 +173,17 @@ async function projectRoom(room, open = false) {
   }
   return {
     type: 'room', open, rounds,
-    room: { ...info, brief, seats: seats.map(({ mode, lastSettledEndedAt, drainingBlindSessionId, ...seat }) => seat) },
+    room: {
+      ...info, brief,
+      seats: seats.map(seat => {
+        const { mode, lastSettledEndedAt, drainingBlindSessionId, taintedSessionId, ...visible } = seat
+        const blindConfirmNeeded = Boolean(seat.sessionId && (isTaintedBlindSeat(seat)
+          || drainingBlindSessionId === seat.sessionId
+          || rounds.some(r => r.blind && !r.settledOutcome
+            && r.seats.some(t => t.seatId === seat.seatId && t.visibility === 'hidden'))))
+        return { ...visible, blindConfirmNeeded }
+      }),
+    },
   }
 }
 

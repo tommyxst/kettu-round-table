@@ -24,6 +24,25 @@ async function getRoom(id) {
   room.workspaceMode ??= room.toolPolicy === 'scoped_review' ? 'existing' : 'none'
   room.workspaceDirName ??= null
   room.workspaceFiles ??= []
+  // 旧快照没有永久隔离标记。首次读取按绑定会话回查历史，不把已换绑的干净会话误判为旧会话。
+  const legacy = room.seats.filter(s => s.sessionId && !('taintedSessionId' in s))
+  if (legacy.length) {
+    for (const seat of legacy) {
+      seat.taintedSessionId = seat.drainingBlindSessionId === seat.sessionId ? seat.sessionId : null
+    }
+    for (let n = 1; n <= room.lastRoundNo; n++) {
+      const round = await getRound(room.id, n)
+      if (!round.blind) continue
+      for (const seat of legacy) {
+        if (round.seats.some(t => t.seatId === seat.seatId && t.visibility === 'hidden'
+          && (t.targetSessionId == null || t.targetSessionId === seat.sessionId)
+          && (round.settledOutcome || ['failed', 'cancelled', 'missing'].includes(t.replyStatus)))) {
+          seat.taintedSessionId = seat.sessionId
+        }
+      }
+    }
+    await save(roomKey(room.id), room)
+  }
   return room
 }
 
@@ -110,7 +129,7 @@ async function updateIndex(room, deleting = false) {
 }
 
 async function deleteRoom(room) {
-  check(!room.activeRound, '请先停止讨论')
+  await checkRoomStopped(room)
   const keys = await kettu.call('storage.keys')
   for (const key of keys) {
     if (key.startsWith('rt:round:' + room.id + ':') || key.startsWith('rt:body:' + room.id + '_')) {

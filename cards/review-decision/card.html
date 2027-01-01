@@ -1,0 +1,728 @@
+<!doctype html>
+<meta charset="utf-8" />
+<style>
+  * {
+    box-sizing: border-box;
+  }
+  .rd-root {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+    color: var(--text-primary);
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .rd-empty {
+    padding: 8px 0;
+    color: var(--text-tertiary);
+    font-size: 12px;
+  }
+  .rd-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .rd-group + .rd-group {
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .rd-group-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px 8px;
+    min-width: 0;
+  }
+  .rd-topic {
+    flex: 1 1 140px;
+    min-width: 0;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .rd-tag {
+    flex: none;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-subtle);
+    color: var(--text-tertiary);
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+  .rd-tag--picked {
+    border-color: color-mix(in srgb, var(--link) 42%, var(--border-default));
+    background: color-mix(in srgb, var(--link) 10%, var(--bg-surface));
+    color: var(--link);
+  }
+  .rd-options {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+  }
+  .rd-opt {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+    padding: 10px 12px;
+    border: 1px solid var(--border-default);
+    border-radius: 9px;
+    background: var(--bg-surface);
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+  .rd-opt:hover:not(:disabled) {
+    background: var(--bg-subtle);
+  }
+  .rd-opt:focus-visible {
+    outline: 2px solid var(--focus, var(--link));
+    outline-offset: 1px;
+  }
+  .rd-opt:disabled {
+    cursor: default;
+  }
+  .rd-opt--selected {
+    border-color: var(--link);
+    background: color-mix(in srgb, var(--link) 7%, var(--bg-surface));
+  }
+  .rd-opt--selected:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--link) 11%, var(--bg-surface));
+  }
+  .rd-opt--locked:not(.rd-opt--selected) {
+    opacity: 0.62;
+  }
+  .rd-radio {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-default);
+    background: var(--bg-surface);
+    display: grid;
+    place-items: center;
+  }
+  .rd-opt--selected .rd-radio {
+    border-color: var(--link);
+  }
+  .rd-radio-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--link);
+    opacity: 0;
+  }
+  .rd-opt--selected .rd-radio-dot {
+    opacity: 1;
+  }
+  .rd-body {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .rd-opt-title {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+    font-weight: 600;
+    color: var(--text-primary);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .rd-opt-index {
+    flex: none;
+    color: var(--text-tertiary);
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .rd-meta {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 14px;
+    min-width: 0;
+  }
+  .rd-meta--single,
+  .rd-root--narrow .rd-meta {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+  }
+  .rd-cell {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .rd-cell-label {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    line-height: 1.3;
+  }
+  .rd-cell-label--tradeoff {
+    color: var(--warning);
+  }
+  .rd-cell-text {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .rd-conclusion {
+    padding: 10px 12px;
+    border: 1px solid var(--border-subtle);
+    border-left: 3px solid var(--success);
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .rd-preview {
+    padding: 8px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .rd-preview-label {
+    font-size: 11px;
+    color: var(--text-tertiary);
+  }
+  .rd-preview-text {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .rd-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-subtle);
+    min-width: 0;
+  }
+  .rd-root--narrow .rd-foot {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .rd-status {
+    font-size: 12px;
+    color: var(--text-tertiary);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .rd-status--sent {
+    color: var(--success);
+  }
+  .rd-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+  .rd-root--narrow .rd-actions {
+    width: 100%;
+  }
+  .rd-btn {
+    padding: 6px 14px;
+    border-radius: 8px;
+    border: 1px solid var(--border-default);
+    background: var(--bg-surface);
+    color: var(--text-primary);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .rd-root--narrow .rd-btn {
+    flex: 1;
+    text-align: center;
+  }
+  .rd-btn:hover:enabled {
+    background: var(--bg-subtle);
+  }
+  .rd-btn:focus-visible {
+    outline: 2px solid var(--focus, var(--link));
+    outline-offset: 1px;
+  }
+  .rd-btn--primary {
+    border-color: transparent;
+    background: var(--primary-from, var(--link));
+    color: var(--primary-foreground, var(--bg-surface));
+  }
+  .rd-btn--primary:hover:enabled {
+    background: var(--primary-hover-from, var(--link));
+  }
+  .rd-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+</style>
+<div id="card"></div>
+<script>
+  const root = document.getElementById('card')
+
+  const COPY = {
+    zh: {
+      empty: '等待评审选项…',
+      conclusion: '已收敛结论',
+      pickOne: '待拍板',
+      picked: '已选',
+      reason: '依据',
+      tradeoff: '代价 / 风险',
+      streaming: '选项生成中…',
+      progress: (picked, total) => (picked === total ? `已选齐 ${total}/${total} 项` : `还差 ${total - picked} 项（已选 ${picked}/${total}）`),
+      editingHint: (id) => `正在修改（上次已发 ${id}），新选择尚未发送`,
+      sentHint: (id) => `已发回对话（${id}），结果将在回复中继续推进`,
+      previewLabel: '点击发送后将发回对话的完整内容',
+      send: '发送拍板选择',
+      sendUpdated: '发送更新后的拍板',
+      edit: '修改拍板',
+      cancelEdit: '取消修改',
+      unnamedTopic: (n) => `议题 ${n}`,
+    },
+    en: {
+      empty: 'Waiting for review options…',
+      conclusion: 'Agreed',
+      pickOne: 'Pick one',
+      picked: 'Selected',
+      reason: 'Reason',
+      tradeoff: 'Tradeoff',
+      streaming: 'Streaming options…',
+      progress: (picked, total) => (picked === total ? `${total}/${total} selected` : `${total - picked} left (${picked}/${total} selected)`),
+      editingHint: (id) => `Editing draft (previous ref: ${id}); changes not sent yet`,
+      sentHint: (id) => `Sent to chat (${id}); continue in the next reply`,
+      previewLabel: 'Exact message that will be sent to chat',
+      send: 'Send decision',
+      sendUpdated: 'Send updated decision',
+      edit: 'Change picks',
+      cancelEdit: 'Cancel',
+      unnamedTopic: (n) => `Topic ${n}`,
+    },
+  }
+
+  let data = null
+  let savedValue = undefined
+  let picks = {}
+  let sentRecord = null
+  let draftRefId = null
+  let sending = false
+  let editingAfterSend = false
+  let hydrated = false
+  let lastSignature = null
+  let pendingFocus = null
+
+  function cellText(row, index) {
+    if (!Array.isArray(row)) return ''
+    const raw = row[index]
+    return raw == null ? '' : String(raw).trim()
+  }
+
+  function sanitizeLabel(raw, maxChars) {
+    const cleaned = String(raw ?? '')
+      .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g, ' ')
+      .replace(/[「」『』【】()（）"'`<>\\|]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (!cleaned) return ''
+    return cleaned.length > maxChars ? cleaned.slice(0, maxChars - 1).trimEnd() + '…' : cleaned
+  }
+
+  function parseGroups(rows) {
+    const groups = []
+    const byKey = new Map()
+    if (!Array.isArray(rows)) return groups
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]
+      const topic = cellText(row, 0)
+      const option = cellText(row, 1)
+      const reason = cellText(row, 2)
+      const tradeoff = cellText(row, 3)
+      // 缺少有效选项文字的行不生成虚构选项，避免发回无效或伪造编号
+      if (!option || !sanitizeLabel(option, 28)) continue
+      const key = topic ? topic.toLowerCase() : `__row_${i}`
+      let group = byKey.get(key)
+      if (!group) {
+        group = { index: groups.length, key, topic: topic || '', options: [] }
+        byKey.set(key, group)
+        groups.push(group)
+      }
+      group.options.push({ option, reason, tradeoff })
+    }
+    return groups
+  }
+
+  function buildSignature(groups) {
+    return groups
+      .map((g) => `${g.topic}\x1f${g.options.map((o) => o.option).join('\x1e')}`)
+      .join('\x1d')
+  }
+
+  function sanitizePicks(rawPicks, decisionGroups) {
+    const next = {}
+    if (!rawPicks || typeof rawPicks !== 'object') return next
+    for (const g of decisionGroups) {
+      const v = rawPicks[String(g.index)]
+      if (Number.isInteger(v) && v >= 0 && v < g.options.length) {
+        next[String(g.index)] = v
+      }
+    }
+    return next
+  }
+
+  function isCompletePicks(currentPicks, decisionGroups) {
+    return decisionGroups.length > 0 && decisionGroups.every((g) => Number.isInteger(currentPicks[String(g.index)]))
+  }
+
+  function picksEqual(a, b, decisionGroups) {
+    if (!a || !b) return false
+    for (const g of decisionGroups) {
+      const k = String(g.index)
+      if (a[k] !== b[k]) return false
+    }
+    return true
+  }
+
+  function makeRefId() {
+    const ts = Date.now().toString(36).slice(-4)
+    const rand = Math.floor(Math.random() * 1679616).toString(36).padStart(4, '0').slice(0, 4)
+    return `${ts}${rand}`
+  }
+
+  function formatDecisionMessage(decisionGroups, currentPicks, zh, refId) {
+    const lines = decisionGroups.map((g, pos) => {
+      const chosenIndex = currentPicks[String(g.index)]
+      const chosen = g.options[chosenIndex]
+      const topicText = sanitizeLabel(g.topic, 20)
+      const optionText = sanitizeLabel(chosen?.option, 28)
+      if (zh) {
+        const t = topicText ? `（${topicText}）` : ''
+        const o = optionText ? `（${optionText}）` : ''
+        return `${pos + 1}. 议题 #${pos + 1}${t} → 选项 #${chosenIndex + 1}${o}`
+      }
+      const t = topicText ? ` (${topicText})` : ''
+      const o = optionText ? ` (${optionText})` : ''
+      return `${pos + 1}. Topic #${pos + 1}${t} -> Option #${chosenIndex + 1}${o}`
+    })
+    if (zh) {
+      return `[review-decision ref: ${refId}]\n${lines.join('\n')}\n请按上述编号对应的选项继续；括号内短标签仅用于人工核对，请以编号为准。`
+    }
+    return `[review-decision ref: ${refId}]\n${lines.join('\n')}\nProceed using the selected option numbers above; parenthesized labels are for quick human reference only.`
+  }
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag)
+    if (className) node.className = className
+    if (text !== undefined && text !== '') node.textContent = text
+    return node
+  }
+
+  function renderMeta(option, words) {
+    const hasReason = option.reason !== ''
+    const hasTradeoff = option.tradeoff !== ''
+    if (!hasReason && !hasTradeoff) return null
+    const meta = el('div', hasReason && hasTradeoff ? 'rd-meta' : 'rd-meta rd-meta--single')
+    if (hasReason) {
+      const cell = el('div', 'rd-cell')
+      cell.append(el('span', 'rd-cell-label', words.reason), el('span', 'rd-cell-text', option.reason))
+      meta.append(cell)
+    }
+    if (hasTradeoff) {
+      const cell = el('div', 'rd-cell')
+      cell.append(el('span', 'rd-cell-label rd-cell-label--tradeoff', words.tradeoff), el('span', 'rd-cell-text', option.tradeoff))
+      meta.append(cell)
+    }
+    return meta
+  }
+
+  function persist(signature) {
+    kettu.card.keep({
+      picks: { ...picks },
+      sentRecord: sentRecord
+        ? { sentId: sentRecord.sentId, signature: sentRecord.signature, picks: { ...sentRecord.picks } }
+        : null,
+      signature,
+    })
+  }
+
+  function draw() {
+    if (!data) return
+    const zh = /^zh/i.test(String(data.language ?? ''))
+    const words = zh ? COPY.zh : COPY.en
+    const groups = parseGroups(data.rows)
+    const decisionGroups = groups.filter((g) => g.options.length >= 2)
+    const signature = buildSignature(groups)
+
+    if (!hydrated) {
+      if (data.value !== undefined) savedValue = data.value
+      if (data.done) {
+        hydrated = true
+        lastSignature = signature
+        const saved = savedValue
+        if (saved && typeof saved === 'object' && typeof saved.signature === 'string' && saved.signature === signature) {
+          picks = sanitizePicks(saved.picks, decisionGroups)
+          const sr = saved.sentRecord
+          if (sr && typeof sr === 'object' && sr.signature === signature && typeof sr.sentId === 'string' && sr.sentId) {
+            const validSentPicks = sanitizePicks(sr.picks, decisionGroups)
+            const rawKeys = sr.picks && typeof sr.picks === 'object' ? Object.keys(sr.picks).length : 0
+            if (isCompletePicks(validSentPicks, decisionGroups) && rawKeys === decisionGroups.length) {
+              sentRecord = { sentId: sr.sentId, signature, picks: validSentPicks }
+            }
+          }
+          editingAfterSend = Boolean(sentRecord && !picksEqual(picks, sentRecord.picks, decisionGroups))
+        } else {
+          picks = {}
+          sentRecord = null
+          editingAfterSend = false
+        }
+      } else {
+        picks = {}
+        sentRecord = null
+        editingAfterSend = false
+      }
+    } else if (lastSignature !== signature) {
+      // 议题、选项文字或顺序变化后清空草稿与旧发送状态，禁止沿用旧 sentId
+      const hadState = Object.keys(picks).length > 0 || sentRecord !== null
+      lastSignature = signature
+      picks = {}
+      sentRecord = null
+      draftRefId = null
+      editingAfterSend = false
+      if (hadState && data.done) persist(signature)
+    } else {
+      picks = sanitizePicks(picks, decisionGroups)
+      if (sentRecord && (!isCompletePicks(sentRecord.picks, decisionGroups) || sentRecord.signature !== signature)) {
+        sentRecord = null
+        editingAfterSend = false
+      }
+    }
+
+    const container = el('div', data.narrow ? 'rd-root rd-root--narrow' : 'rd-root')
+    if (groups.length === 0) {
+      container.append(el('div', 'rd-empty', words.empty))
+      root.replaceChildren(container)
+      pendingFocus = null
+      return
+    }
+
+    const locked = Boolean(sentRecord && !editingAfterSend)
+    const interactive = Boolean(data.done) && !locked && !sending
+    const frag = document.createDocumentFragment()
+    let focusTarget = null
+
+    for (const group of groups) {
+      const section = el('section', 'rd-group')
+      const head = el('div', 'rd-group-head')
+      const titleText = group.topic || words.unnamedTopic(group.index + 1)
+      head.append(el('h3', 'rd-topic', titleText))
+
+      if (group.options.length === 1) {
+        head.append(el('span', 'rd-tag', words.conclusion))
+        section.append(head)
+        const only = group.options[0]
+        const card = el('div', 'rd-conclusion')
+        card.append(el('div', 'rd-opt-title', only.option))
+        const meta = renderMeta(only, words)
+        if (meta) card.append(meta)
+        section.append(card)
+      } else {
+        const pickedIndex = picks[String(group.index)]
+        const hasPick = Number.isInteger(pickedIndex)
+        head.append(el('span', hasPick ? 'rd-tag rd-tag--picked' : 'rd-tag', hasPick ? words.picked : words.pickOne))
+        section.append(head)
+
+        const list = el('div', 'rd-options')
+        list.setAttribute('role', 'radiogroup')
+        list.setAttribute('aria-label', titleText)
+
+        group.options.forEach((opt, optIdx) => {
+          const isSelected = pickedIndex === optIdx
+          const cls = ['rd-opt']
+          if (isSelected) cls.push('rd-opt--selected')
+          if (locked) cls.push('rd-opt--locked')
+          const btn = el('button', cls.join(' '))
+          btn.type = 'button'
+          btn.disabled = !interactive
+          btn.setAttribute('role', 'radio')
+          btn.setAttribute('aria-checked', isSelected ? 'true' : 'false')
+          const focusable = interactive && (hasPick ? isSelected : optIdx === 0)
+          btn.tabIndex = focusable ? 0 : -1
+          btn.setAttribute('tabindex', String(btn.tabIndex))
+          if (pendingFocus && pendingFocus.groupIndex === group.index && pendingFocus.optIndex === optIdx) {
+            focusTarget = btn
+          }
+          btn.addEventListener('click', () => {
+            if (!interactive) return
+            picks[String(group.index)] = optIdx
+            draftRefId = null
+            persist(signature)
+            draw()
+          })
+          btn.addEventListener('keydown', (event) => {
+            if (!interactive) return
+            let nextIdx = null
+            if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+              nextIdx = (optIdx + 1) % group.options.length
+            } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+              nextIdx = (optIdx - 1 + group.options.length) % group.options.length
+            } else if (event.key === 'Home') {
+              nextIdx = 0
+            } else if (event.key === 'End') {
+              nextIdx = group.options.length - 1
+            }
+            if (nextIdx === null) return
+            event.preventDefault()
+            picks[String(group.index)] = nextIdx
+            draftRefId = null
+            pendingFocus = { groupIndex: group.index, optIndex: nextIdx }
+            persist(signature)
+            draw()
+          })
+
+          const radio = el('span', 'rd-radio')
+          radio.setAttribute('aria-hidden', 'true')
+          radio.append(el('span', 'rd-radio-dot'))
+
+          const body = el('div', 'rd-body')
+          const title = el('div', 'rd-opt-title')
+          title.append(el('span', 'rd-opt-index', `${optIdx + 1}.`), el('span', '', opt.option))
+          body.append(title)
+          const meta = renderMeta(opt, words)
+          if (meta) body.append(meta)
+
+          btn.append(radio, body)
+          list.append(btn)
+        })
+        section.append(list)
+      }
+      frag.append(section)
+    }
+
+    if (decisionGroups.length > 0) {
+      const pickedCount = decisionGroups.filter((g) => Number.isInteger(picks[String(g.index)])).length
+      const allPicked = pickedCount === decisionGroups.length
+
+      if (allPicked && data.done) {
+        if (!locked && !draftRefId) draftRefId = makeRefId()
+        const activeRefId = locked ? sentRecord.sentId : draftRefId
+        const preview = el('div', 'rd-preview')
+        preview.append(
+          el('div', 'rd-preview-label', words.previewLabel),
+          el('div', 'rd-preview-text', formatDecisionMessage(decisionGroups, picks, zh, activeRefId)),
+        )
+        frag.append(preview)
+      } else {
+        draftRefId = null
+      }
+
+      const foot = el('div', 'rd-foot')
+      let statusText = data.set?.note ?? ''
+      let statusClass = 'rd-status'
+      if (!data.done) {
+        statusText = words.streaming
+      } else if (locked && sentRecord) {
+        statusText = words.sentHint(sentRecord.sentId)
+        statusClass = 'rd-status rd-status--sent'
+      } else if (editingAfterSend && sentRecord) {
+        statusText = words.editingHint(sentRecord.sentId)
+      } else if (!statusText) {
+        statusText = words.progress(pickedCount, decisionGroups.length)
+      }
+      foot.append(el('div', statusClass, statusText))
+
+      const actions = el('div', 'rd-actions')
+      if (locked) {
+        const editBtn = el('button', 'rd-btn', words.edit)
+        editBtn.type = 'button'
+        editBtn.addEventListener('click', () => {
+          editingAfterSend = true
+          draftRefId = null
+          draw()
+        })
+        actions.append(editBtn)
+      } else {
+        if (editingAfterSend && sentRecord) {
+          const cancelBtn = el('button', 'rd-btn', words.cancelEdit)
+          cancelBtn.type = 'button'
+          cancelBtn.disabled = sending
+          cancelBtn.addEventListener('click', () => {
+            if (sending) return
+            picks = { ...sentRecord.picks }
+            editingAfterSend = false
+            draftRefId = null
+            persist(signature)
+            draw()
+          })
+          actions.append(cancelBtn)
+        }
+        const sendBtn = el('button', 'rd-btn rd-btn--primary', sentRecord ? words.sendUpdated : words.send)
+        sendBtn.type = 'button'
+        sendBtn.disabled = !data.done || !allPicked || sending
+        sendBtn.addEventListener('click', () => {
+          if (!data.done || !allPicked || sending) return
+          sending = true
+          sendBtn.disabled = true
+          const nextId = draftRefId || makeRefId()
+          const message = formatDecisionMessage(decisionGroups, picks, zh, nextId)
+          try {
+            kettu.card.send(message)
+            sentRecord = { sentId: nextId, signature, picks: { ...picks } }
+            editingAfterSend = false
+            draftRefId = null
+            persist(signature)
+          } finally {
+            sending = false
+            draw()
+          }
+        })
+        actions.append(sendBtn)
+      }
+      foot.append(actions)
+      frag.append(foot)
+    }
+
+    container.append(frag)
+    root.replaceChildren(container)
+    if (focusTarget) {
+      pendingFocus = null
+      if (typeof focusTarget.focus === 'function') focusTarget.focus()
+    } else {
+      pendingFocus = null
+    }
+  }
+
+  kettu.card.on('data', (next) => {
+    data = next
+    draw()
+  })
+
+  if (typeof kettu.card.on === 'function') {
+    kettu.card.on('theme', () => {
+      if (data) draw()
+    })
+  }
+</script>

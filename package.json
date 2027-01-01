@@ -1,12 +1,13 @@
 {
   "name": "kettu-round-table",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc -p jsconfig.json",
+    "check:card": "node scripts/build-card.mjs",
     "test": "node scripts/build.mjs && node --test test/*.test.mjs"
   },
   "devDependencies": {

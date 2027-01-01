@@ -74,7 +74,7 @@ A local Kettu plugin that brings 2–4 different AI agents into one room for fre
 | 工具名 | 说明 |
 | --- | --- |
 | `roundtable__list_rooms` | 查看已有圆桌与运行状态，传 `includeCatalog: true` 可附带本机就绪 Agent、常用模型、本地项目、额度，以及是否已配置圆桌工作区根目录（`workspaceRootConfigured`） |
-| `roundtable__create_room` | 创建自由讨论或严肃评审圆桌（支持省略席位自动匹配、分号简写或 JSON 字符串），可用 `workspaceMode` 选择无项目、存量项目（`existing`，需配 `projectKey`）或新建讨论项目（`new`，可传 `projectName` 自定义侧边栏显示名，留空自动起名）；默认立即开始第 1 轮并在 Kettu 打开圆桌页 |
+| `roundtable__create_room` | 创建自由讨论或严肃评审圆桌（支持省略席位自动匹配、分号简写或 JSON 字符串），可用 `workspaceMode` 选择无项目、存量项目（`existing`，需配 `projectKey`）或新建讨论项目（`new`，可传 `projectName` 自定义侧边栏显示名，留空自动起名）；默认立即开始第 1 轮并在当前对话内通过原生工具卡展示实时进度（不强制切页，需要时可传 `openView: true` 打开完整圆桌页） |
 | `roundtable__get_room` | 查看指定圆桌的进度、公开回答要点或正文与五段式总结（盲答未亮牌前严格不泄露正文） |
 | `roundtable__send_followup` | 发起下一轮追问或匿名交叉质疑，支持按席位编号或称呼定向提问 |
 | `roundtable__finish_round` | 生成五段式总结、盲答提前亮牌、停止当前轮或归档房间 |
@@ -107,10 +107,10 @@ A local Kettu plugin that brings 2–4 different AI agents into one room for fre
 
 建房时你可以为席位选择三种工作区：
 
-1. **无项目（仅看题面）**：席位在空白临时目录里启动，插件会拦截所有工具调用，席位只根据你提供的议题与参考材料作答。
+1. **无项目（仅看题面）**：席位在空白临时目录里启动，插件会在 Kettu 触发的工具/权限检查事件中拒绝所有工具调用（并配合 Agent 自身的只读模式），席位只根据你提供的议题与参考材料作答。
 2. **选择存量项目（只读零写入）**：绑定你指定的一个本地项目目录，席位可读取项目内文件共享上下文，插件对存量项目始终只读零写入。
-   - **拦截内容**：插件在 `session.beforeTool` 和 `session.permissionRequested` 中只放行落在所选项目目录内的「读文件」与「搜索」类工具，拦截写文件、改代码、跑终端命令、访问外部网页以及读取项目外路径，同时拦截常见敏感文件（如 `.env`、`.ssh`、`id_rsa`、`.pem`、`.key`、`credentials`、`secrets` 等）。
-   - **真实边界**：对于支持 `read-only` 模式的 Agent（如 Codex），会叠加其自身的只读模式；对于未提供只读模式或把工具名上报为通用名称的 Agent（如部分兼容模式下的 Pi），主要依赖插件拦截层控制。**这属于应用层的权限拦截，并非操作系统级别的物理容器隔离**；如果某个工具参数没有暴露明确路径，或需要更高强度的隔离，建议优先选择「仅看题面」。
+   - **拦截内容**：插件在 `session.beforeTool` 和 `session.permissionRequested` 中只放行落在所选项目目录内的「读文件」与「搜索」类工具，拦截写文件、改代码、跑终端命令、访问外部网页以及读取项目外路径，同时拦截明确路径指向的常见敏感文件（如 `.env`、`.ssh`、`id_rsa`、`.pem`、`.key`、`credentials`、`secrets` 等）。
+   - **真实边界**：根据 Kettu 官方接口约束，`session.beforeTool` 仅对每次调工具前等待宿主的 Agent（当前为 Claude Code 与 Pi）生效；对其他 Agent（如 Codex、Antigravity），插件仅在 Agent 主动申请权限时收到 `session.permissionRequested`，并叠加 Agent 自身支持的 `read-only` 模式。此外，当搜索工具以项目根目录 `.` 或整个项目目录作为入口时，路径检查无法逐个核验目录内的命中文件或符号链接。**这属于应用层的权限边界约束，并非跨 Agent 的操作系统级物理文件隔离**；需要更强隔离时请优先选择「无项目（仅看题面）」。
 3. **新建讨论项目（单写者亮牌落盘）**：插件在插件设置配置的「圆桌工作区根目录」下自动创建排他随机子目录 `rt-<12位十六进制>`，经 Kettu 原生确认卡加入项目列表后，各席位可只读该目录共享讨论上下文。
    - **落盘范围**：插件是唯一写者，且仅写公开文件：`brief.md`、`evidence/E*.md`、正式亮牌后的 `rounds/r*.md` 与 `summary.md`。盲答未亮牌或 `stopped` 轮严禁落盘，避免泄露未公开回答。
    - **显示名与取消**：侧边栏项目显示名留空时由第 1 席位模型在临时无工具会话中自动生成（用完即归档），超时或失败平滑回退到房间标题；等待起名或确认卡期间取消建房，迟到回调会被忽略，不会建房或派发。确认被拒绝或超时也不会静默降级，会保留你的草稿供重试或改选其他工作区。
@@ -142,7 +142,8 @@ node --check sh.kettu/ui/markdown.js
 - `assets/icon.png`：Kettu Marketplace 插件图标（512 × 512 PNG）
 - `src/main/*.js`：后端核心脚本源码（10 个职责清晰的模块，含 5 个智能体工具，由 `scripts/build.mjs` 按序拼装为 `sh.kettu/main.js`）
 - `sh.kettu/ui/*`：桌面端自定义聊天室页面（纯原生 HTML / CSS / ES Module，无构建步骤、复用 Kettu 原生主题变量与圆角层次、内置 Agent SVG 图标、Agent 下拉框、可搜索模型下拉框与带强度刻度的推理强度下拉框，纯 DOM 渲染 Markdown）
-- `test/roundtable.test.mjs`：基于 `@kettuai/plugin-api/testing` 的全流程单元测试（43 项）
+- `test/*.test.mjs`：基于 `@kettuai/plugin-api/testing` 与 Node 原生测试运行器的全流程单元测试（涵盖圆桌主流程、盲答隔离、原生工具卡与独立评审拍板卡）
+- `cards/review-decision/`：独立可上架 **Kettu Marketplace › Cards** 的「评审拍板卡」（4 列 `Topic / Option / Reason / Tradeoff`，零依赖纯离线 HTML，可通过 `npm run check:card` 校验或 `node scripts/build-card.mjs --out <dir>` 导出）
 - `docs/protocol.md`：[前后端通信协议说明](./docs/protocol.md)
 - `docs/screenshots/`：README 界面预览截图
 

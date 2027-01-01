@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "roundtable",
   "displayName": "圆桌讨论室",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Multi-agent discussion, blind review & shared workspaces.",
   "category": "productivity",
   "extensions": {
@@ -52,7 +52,7 @@
         },
         {
           "name": "create_room",
-          "description": "创建圆桌，默认打开圆桌页并开始首轮。返回房间编号、状态和席位信息。用 get_room 查看后续回复。",
+          "description": "创建圆桌并默认开始首轮，对话内会自动展示实时进度卡片。返回房间编号、状态、席位与卡片锚定信息。用 get_room 查看后续回复。",
           "inputSchema": {
             "type": "object",
             "properties": {
@@ -69,14 +69,14 @@
               "projectName": { "type": "string", "description": "新建讨论项目的显示名，留空由第 1 席位自动生成。" },
               "maxRounds": { "type": "integer", "minimum": 1, "maximum": 12, "description": "最多讨论几轮。自由讨论默认 6 轮，严肃评审默认 4 轮。" },
               "startImmediately": { "type": "boolean", "description": "默认立即开始首轮。设为 false 时只建房。" },
-              "openView": { "type": "boolean", "description": "默认请 Kettu 为用户打开圆桌页。设为 false 时不打开。" }
+              "openView": { "type": "boolean", "description": "是否顺带请 Kettu 打开完整圆桌页。默认 false（对话内已有实时进度卡）；设为 true 时主动打开。" }
             },
             "required": ["title", "topic"]
           }
         },
         {
           "name": "get_room",
-          "description": "查看圆桌进度、各席已公开的回复和五段式总结。盲答亮牌前仅显示进度。",
+          "description": "查看圆桌进度、各席已公开的回复和五段式总结（已公开总结会附带结构化分段，优先保留待用户拍板清单）。盲答亮牌前仅显示进度。向用户汇报结论时，先简述共识、少数派意见与缺口，再用当前环境可用的评审/拍板卡片或 Markdown 表格呈现待拍板项。",
           "inputSchema": {
             "type": "object",
             "properties": {
@@ -143,6 +143,12 @@
           "kind": "page",
           "title": { "en": "Round Table", "zh-CN": "圆桌讨论室" },
           "icon": "comment"
+        },
+        {
+          "id": "roundtable-progress",
+          "kind": "page",
+          "title": { "en": "Round Table", "zh-CN": "圆桌讨论" },
+          "icon": "comment"
         }
       ],
       "slots": [
@@ -152,6 +158,17 @@
           "title": { "en": "Round Table", "zh-CN": "圆桌讨论室" },
           "icon": "comment",
           "view": "roundtable"
+        },
+        {
+          "slot": "thread.tool-card",
+          "id": "roundtable-tool-card",
+          "title": { "en": "Round Table", "zh-CN": "圆桌讨论" },
+          "description": { "en": "Live progress, pending confirmations, and public summary for roundtable tool calls.", "zh-CN": "在对话中展示圆桌实时进度、待确认处理入口与已公开结论。" },
+          "icon": "comment",
+          "view": "roundtable-progress",
+          "when": {
+            "tools": ["create_room", "send_followup", "finish_round"]
+          }
         },
         {
           "slot": "notice.kind",

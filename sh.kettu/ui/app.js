@@ -1835,12 +1835,45 @@ function buildActivityChip(roomId, roundNo, seatState) {
     const focusLink = makeEl('button', 'activity-chip-link', '查看原会话')
     focusLink.type = 'button'
     focusLink.addEventListener('click', () => {
-      send({ type: 'seat:focus', roomId, seatId: seatState.seatId })
+      requestFocusSeat(roomId, seatState.seatId, seatState.displayLabel || seatCfg?.label)
     })
     chip.append(focusLink)
   }
 
   return chip
+}
+
+function hasHiddenBlindSession(roomId, seatId) {
+  if (!state.room || state.room.id !== roomId) return false
+  const seatCfg = getSeatConfig(state.room, seatId)
+  if (typeof seatCfg?.blindConfirmNeeded === 'boolean') return seatCfg.blindConfirmNeeded
+  if (!Array.isArray(state.rounds)) return false
+  let latestSeatRound = null
+  for (const round of state.rounds) {
+    const found = round.seats?.find((t) => t.seatId === seatId)
+    if (!found) continue
+    if (round.blind && !round.settledOutcome && found.visibility === 'hidden') return true
+    latestSeatRound = { round, task: found }
+  }
+  return Boolean(latestSeatRound && latestSeatRound.round.blind && latestSeatRound.task.visibility === 'hidden')
+}
+
+function requestFocusSeat(roomId, seatId, labelHint = '') {
+  if (hasHiddenBlindSession(roomId, seatId)) {
+    const seatCfg = state.room?.id === roomId ? getSeatConfig(state.room, seatId) : null
+    const name = labelHint || seatCfg?.label || seatId
+    openConfirmDialog({
+      title: '进入盲答原会话？',
+      message: `「${name}」的原会话中可能包含尚未亮牌的内容，确认要跳转到原会话吗？`,
+      confirmText: '进入原会话',
+      danger: false,
+      onConfirm: () => {
+        send({ type: 'seat:focus', roomId, seatId })
+      },
+    })
+    return
+  }
+  send({ type: 'seat:focus', roomId, seatId })
 }
 
 function buildBlindCard(room, round, seatState) {
@@ -1893,7 +1926,7 @@ function buildBlindCard(room, round, seatState) {
     )
     focusBtn.type = 'button'
     focusBtn.addEventListener('click', () => {
-      send({ type: 'seat:focus', roomId: room.id, seatId: seatState.seatId })
+      requestFocusSeat(room.id, seatState.seatId, seatState.displayLabel || seatCfg?.label)
     })
     actions.append(focusBtn)
   }
@@ -1983,7 +2016,7 @@ function buildRevealedCard(room, round, seatState, isRecentRound = false) {
     const focusBtn = makeEl('button', 'btn btn-ghost btn-xs', '查看原会话')
     focusBtn.type = 'button'
     focusBtn.addEventListener('click', () => {
-      send({ type: 'seat:focus', roomId: room.id, seatId: seatState.seatId })
+      requestFocusSeat(room.id, seatState.seatId, seatState.displayLabel || seatCfg?.label)
     })
     actions.append(focusBtn)
   }
@@ -2101,7 +2134,7 @@ function buildRevealedCard(room, round, seatState, isRecentRound = false) {
     if (seatCfg?.sessionId) {
       const btn = makeEl('button', 'btn btn-secondary btn-xs', '查看原会话')
       btn.type = 'button'
-      btn.addEventListener('click', () => send({ type: 'seat:focus', roomId: room.id, seatId: seatState.seatId }))
+      btn.addEventListener('click', () => requestFocusSeat(room.id, seatState.seatId, seatState.displayLabel || seatCfg?.label))
       box.append(btn)
     }
     card.append(box)
@@ -2195,7 +2228,7 @@ function buildSynthesisCard(room, round) {
       if (syn.chairSeatId) {
         const focusBtn = makeEl('button', 'btn btn-secondary btn-xs', '查看原会话')
         focusBtn.type = 'button'
-        focusBtn.addEventListener('click', () => send({ type: 'seat:focus', roomId: room.id, seatId: syn.chairSeatId }))
+        focusBtn.addEventListener('click', () => requestFocusSeat(room.id, syn.chairSeatId, syn.chairLabel))
         box.append(focusBtn)
       }
       mdEl.append(box)
@@ -2211,7 +2244,7 @@ function buildSynthesisCard(room, round) {
     if (chairCfg?.sessionId) {
       const focusBtn = makeEl('button', 'btn btn-secondary btn-xs', '查看席位会话')
       focusBtn.type = 'button'
-      focusBtn.addEventListener('click', () => send({ type: 'seat:focus', roomId: room.id, seatId: syn.chairSeatId }))
+      focusBtn.addEventListener('click', () => requestFocusSeat(room.id, syn.chairSeatId, syn.chairLabel))
       errActions.append(focusBtn)
     }
     if (!room.archived && !isRoomAnyRunning(state.rounds) && !getOtherActiveRoom()) {
@@ -2746,7 +2779,7 @@ function renderInspector() {
     focusBtn.disabled = !seat.sessionId
     focusBtn.title = seat.sessionId ? '跳转到该席位对应的原始会话' : '首轮发言后将自动建立会话'
     focusBtn.addEventListener('click', () => {
-      if (seat.sessionId) send({ type: 'seat:focus', roomId: room.id, seatId: seat.seatId })
+      if (seat.sessionId) requestFocusSeat(room.id, seat.seatId, seat.label)
     })
     actions.append(focusBtn)
 
@@ -2756,7 +2789,7 @@ function renderInspector() {
       unbindBtn.addEventListener('click', () => {
         openConfirmDialog({
           title: `解除「${seat.label}」的会话绑定？`,
-          message: '解除后会保留原会话不被删除，并释放本插件对该会话的拦截钩子；下一轮发言时将为该席位新建一个干净会话。',
+          message: '若原会话仍在运行会先尝试停止；确认停止后将保留原会话不被删除并释放本插件拦截（未能确认停止时将保留绑定，供稍后重试）；下一轮发言时将为该席位新建干净会话。',
           confirmText: '确认解除',
           danger: false,
           onConfirm: () => {
@@ -2803,10 +2836,10 @@ function renderInspector() {
   }
 
   const boundaryText = shared
-    ? '席位只读查证。插件在专属目录中更新题面和材料，归档已公开的回复与总结。'
+    ? '席位只读查证（受 Agent 模式与 Kettu 权限事件边界约束）。插件在专属目录中更新题面和材料，归档已公开的回复与总结。'
     : room.toolPolicy === 'scoped_review'
-      ? '席位以只读方式查证绑定项目内的代码，写文件、执行命令及项目外路径会被拦截；本插件只管理自己创建的席位会话，绝不触碰你的其他对话。'
-      : '席位仅根据你给出的题目和参考材料作答，不读取本地项目文件；本插件只管理自己创建的席位会话，绝不触碰你的其他对话。'
+      ? '席位以只读方式查证绑定项目内的代码，插件会在 Agent 只读模式及 Kettu 触发的工具/权限事件中约束写文件、命令和越界路径（非系统级物理隔离）；本插件只管理自己创建的席位会话，绝不触碰你的其他对话。'
+      : '席位仅根据你给出的题目和参考材料作答，插件会在收到的工具/权限事件中拒绝工具调用并配合 Agent 只读模式；本插件只管理自己创建的席位会话，绝不触碰你的其他对话。'
   rulesCard.append(makeEl('div', 'rule-note', boundaryText))
 
   rulesSection.append(rulesCard)

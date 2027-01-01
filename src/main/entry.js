@@ -128,20 +128,34 @@ async function command(message, frame = null, params = {}) {
     case 'seat:unbind': {
       const seat = seatById(room, seatId)
       const round = room.activeRound && await getRound(room.id, room.activeRound)
+      const task = round && roundTasks(round).find(t => t.seatId === seatId && t.sessionStatus !== 'idle')
+      if (seat.sessionId) {
+        const session = !task && await kettu.call('sessions.get', seat.sessionId).catch(() => null)
+        if (!confirmedStopped(session) && !await stopOwnedSession(room, seatId, seat.sessionId)) {
+          const reason = '尚未确认会话已停止，已保留席位绑定，请稍后重试'
+          if (task) {
+            task.sessionStatus = 'stop_unknown'
+            task.error = reason
+            await saveRoom(room, round)
+            await publishRoom(room)
+          }
+          throw new Error(reason)
+        }
+      }
       if (round) {
-        const task = roundTasks(round).find(t => t.seatId === seatId && t.sessionStatus !== 'idle')
         if (task) {
-          drainingBlindSessions.delete(seat.sessionId)
-          drainedBlindSessions.delete(seat.sessionId)
           invalidateStream(seat.sessionId)
           clearStreamEntries(seat.sessionId, round.roundNo, task.execId)
-          failTask(task, '已解除绑定', 'cancelled')
+          failTask(room, round, task, '已解除绑定', 'cancelled')
         }
         settleRound(round)
       }
+      drainingBlindSessions.delete(seat.sessionId)
+      drainedBlindSessions.delete(seat.sessionId)
       seat.sessionId = null
       seat.lastSettledEndedAt = 0
       seat.drainingBlindSessionId = null
+      seat.taintedSessionId = null
       await saveRoom(room, round)
       break
     }
@@ -197,11 +211,13 @@ kettu.on('workspace.changed', ({ lists }) => {
     return withLock(() => command({ type: 'catalog:refresh' }))
   }
 })
-kettu.on('view.data', ({ view, params }) => {
+kettu.on('view.data', ({ view, params, subject }) => {
   if (view === fallbackId) return withLock(() => fallbackPage(params))
+  if (view === toolCardId) return withLock(() => toolCardPage(subject))
 })
 kettu.on('view.action', event => {
   if (event.view === fallbackId) return withLock(() => fallbackAction(event)).catch(e => ({ error: e.message }))
+  if (event.view === toolCardId) return withLock(() => toolCardAction(event)).catch(e => ({ error: e.message }))
 })
 kettu.on('action.run', async ({ action }) => {
   if (action === 'open-roundtable') await kettu.call('ui.openView', 'roundtable')

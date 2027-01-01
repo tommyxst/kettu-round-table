@@ -278,6 +278,133 @@ function parseReply(text) {
   return { summary: summary.slice(0, 600), stance: stance?.trim().slice(0, 100) || null }
 }
 
+function cleanInlineText(text, max = 160) {
+  const plain = String(text ?? '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return plain.length > max ? plain.slice(0, max - 1) + '…' : plain
+}
+
+const synthesisDefs = [
+  { key: 'consensus', limit: 800, pattern: /^(?:[一二三四五1-5][\.、:：\s)]*)?(?:已达成(?:的)?共识|共识)$/ },
+  { key: 'disputes', limit: 800, pattern: /^(?:[一二三四五1-5][\.、:：\s)]*)?(?:未解决(?:的)?核心分歧|核心分歧|主要分歧)$/ },
+  { key: 'minority', limit: 600, pattern: /^(?:[一二三四五1-5][\.、:：\s)]*)?(?:少数派保留意见|少数派意见|少数意见)$/ },
+  { key: 'gaps', limit: 600, pattern: /^(?:[一二三四五1-5][\.、:：\s)]*)?(?:证据缺口与冲突|证据缺口)$/ },
+  { key: 'decisions', limit: 1200, pattern: /^(?:[一二三四五1-5][\.、:：\s)]*)?(?:待用户拍板清单|待拍板清单|待拍板事项|待用户拍板)$/ },
+]
+
+function matchSynthesisHeading(line) {
+  const m = line.match(/^#{1,3}[ \t]+(.+?)[ \t]*#*$/)
+  if (!m) return null
+  const title = m[1].replace(/\*\*/g, '').replace(/[：:]\s*$/, '').trim()
+  return synthesisDefs.find(def => def.pattern.test(title))?.key ?? null
+}
+
+function countDecisionItems(text) {
+  if (!text?.trim()) return 0
+  const none = /^(?:无|暂无|没有|无需拍板|无待拍板|none|n\/a)[。.!！]?$/i
+  const lines = text.split(/\r?\n/)
+  const cells = line => line.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map(s => s.trim())
+  let count = 0
+  let fence = ''
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (fence) {
+      if (mark?.[0] === fence[0] && mark.length >= fence.length && line.trim() === mark) fence = ''
+      continue
+    }
+    if (mark) {
+      fence = mark
+      continue
+    }
+    const item = /^(?:[-*+•]|\d+[.、)])\s+(.+)$/.exec(line)?.[1].trim()
+    if (item) {
+      if (!none.test(item)) count++
+      continue
+    }
+    if (!line.includes('|') || !lines[i + 1]?.includes('|')) continue
+    const divider = cells(lines[i + 1])
+    if (divider.length !== cells(line).length || !divider.every(s => /^:?-+:?$/.test(s))) continue
+    i++
+    while (lines[i + 1]?.includes('|')) {
+      const row = cells(lines[i + 1])
+      if (row.length !== divider.length) break
+      if (row.some(s => s && !none.test(s))) count++
+      i++
+    }
+  }
+  return count
+}
+
+function parseSynthesis(raw) {
+  const text = String(raw ?? '').replace(/\r\n/g, '\n')
+  if (!text.trim()) return { structured: false, sections: null, truncated: false, decisionCount: 0 }
+  /** @type {Record<string, string[]>} */
+  const buckets = { consensus: [], disputes: [], minority: [], gaps: [], decisions: [] }
+  let current = null
+  let fenceChar = ''
+  let fenceLen = 0
+  for (const line of text.split('\n')) {
+    if (fenceChar) {
+      if (current) buckets[current].push(line)
+      const close = line.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/)
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+        fenceChar = ''
+        fenceLen = 0
+      }
+      continue
+    }
+    const open = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/)
+    if (open) {
+      fenceChar = open[1][0]
+      fenceLen = open[1].length
+      if (current) buckets[current].push(line)
+      continue
+    }
+    const heading = matchSynthesisHeading(line)
+    if (heading) {
+      current = heading
+      continue
+    }
+    if (/^#{1,2}[ \t]+/.test(line)) {
+      current = null
+      continue
+    }
+    if (current) buckets[current].push(line)
+  }
+  let matched = 0
+  let truncated = false
+  /** @type {Record<string, string | null>} */
+  const sections = {}
+  for (const def of synthesisDefs) {
+    const body = trimEdgeBlankLines(buckets[def.key].join('\n'))
+    if (!body) {
+      sections[def.key] = null
+      continue
+    }
+    matched++
+    if (body.length > def.limit) {
+      sections[def.key] = body.slice(0, def.limit - 1).trimEnd() + '…'
+      truncated = true
+    } else {
+      sections[def.key] = body
+    }
+  }
+  if (matched < 2) return { structured: false, sections: null, truncated: false, decisionCount: 0 }
+  return {
+    structured: true,
+    sections,
+    truncated,
+    decisionCount: countDecisionItems(trimEdgeBlankLines(buckets.decisions.join('\n'))),
+  }
+}
+
 function check(condition, message) {
   if (!condition) throw new Error(message)
 }
@@ -316,6 +443,25 @@ async function getRoom(id) {
   room.workspaceMode ??= room.toolPolicy === 'scoped_review' ? 'existing' : 'none'
   room.workspaceDirName ??= null
   room.workspaceFiles ??= []
+  // 旧快照没有永久隔离标记。首次读取按绑定会话回查历史，不把已换绑的干净会话误判为旧会话。
+  const legacy = room.seats.filter(s => s.sessionId && !('taintedSessionId' in s))
+  if (legacy.length) {
+    for (const seat of legacy) {
+      seat.taintedSessionId = seat.drainingBlindSessionId === seat.sessionId ? seat.sessionId : null
+    }
+    for (let n = 1; n <= room.lastRoundNo; n++) {
+      const round = await getRound(room.id, n)
+      if (!round.blind) continue
+      for (const seat of legacy) {
+        if (round.seats.some(t => t.seatId === seat.seatId && t.visibility === 'hidden'
+          && (t.targetSessionId == null || t.targetSessionId === seat.sessionId)
+          && (round.settledOutcome || ['failed', 'cancelled', 'missing'].includes(t.replyStatus)))) {
+          seat.taintedSessionId = seat.sessionId
+        }
+      }
+    }
+    await save(roomKey(room.id), room)
+  }
   return room
 }
 
@@ -402,7 +548,7 @@ async function updateIndex(room, deleting = false) {
 }
 
 async function deleteRoom(room) {
-  check(!room.activeRound, '请先停止讨论')
+  await checkRoomStopped(room)
   const keys = await kettu.call('storage.keys')
   for (const key of keys) {
     if (key.startsWith('rt:round:' + room.id + ':') || key.startsWith('rt:body:' + room.id + '_')) {
@@ -418,7 +564,21 @@ async function deleteRoom(room) {
 let ownedSessions
 
 async function ownerOf(id) {
-  if (!ownedSessions) ownedSessions = new Map(Object.entries(await readIndex('rt:sessions')))
+  if (!ownedSessions) {
+    const [sessions, index] = await Promise.all([readIndex('rt:sessions'), load('rt:index')])
+    const owners = new Map(Object.entries(sessions))
+    // 换绑时房间先落盘。首个权限请求不能等巡检，也不能在这里触发旧房间迁移。
+    const activeRoom = index?.activeRoomId && await load(roomKey(index.activeRoomId))
+    if (activeRoom) {
+      for (const [sessionId, owner] of owners) {
+        if (owner.roomId === activeRoom.id) owners.delete(sessionId)
+      }
+      for (const [sessionId, owner] of bindings(activeRoom)) {
+        if (!owners.has(sessionId)) owners.set(sessionId, owner)
+      }
+    }
+    ownedSessions ??= owners
+  }
   return ownedSessions.get(id)
 }
 
@@ -461,12 +621,6 @@ async function guardTool({ sessionId, request }, before) {
     const reason = '没有提供明确的项目路径，请核对访问范围'
     return before ? { ask: reason } : { deny: reason }
   }
-  if (before && request.kind === 'search') {
-    const clean = path => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-    if (paths.some(p => clean(p) === '.' || clean(p) === clean(owner.projectPath))) {
-      return { ask: '即将搜索整个项目，请确认范围' }
-    }
-  }
 }
 
 // ===== src/main/prompts.js =====
@@ -474,7 +628,7 @@ function promptTask(kind) {
   switch (kind) {
     case 'blind_r1': return '这是首轮盲答。请独立评审题面，指出关键风险、依据和修改建议，不要猜测其他席位的答案。'
     case 'cross_exam': return '请匿名交叉质疑。只用席位代号引用他人，逐项指出依据不足、反例和你愿意修正的判断。'
-    case 'synthesis': return '请主持总结，依次写出五段：已达成共识、未解决的核心分歧、少数派保留意见、证据缺口与冲突、待用户拍板清单。不要省略少数意见。'
+    case 'synthesis': return '请主持总结，严格按以下五个二级标题依次写出：## 已达成共识、## 未解决的核心分歧、## 少数派保留意见、## 证据缺口与冲突、## 待用户拍板清单。不要省略少数意见。'
     default: return '请参与自由讨论，回应主持人的问题和已公开的观点，给出具体建议。'
   }
 }
@@ -796,9 +950,10 @@ async function prepareRoom(input, catalog) {
       return {
         seatId: 's' + (i + 1), label: field(s.label, '席位名称', 80), agent, model, effort, role,
         personaPrompt: field(s.personaPrompt, '席位要求', 4000, true) || null,
-        sessionId: null, muted: false, mode, lastSettledEndedAt: 0,
-        guardLabel: !scoped ? '仅看题面，禁用工具' : workspaceMode === 'new' ? '新建工作区只读 + 路径拦截'
-          : mode === 'read-only' ? '只读模式 + 路径拦截' : '项目内读搜拦截',
+        sessionId: null, muted: false, mode, lastSettledEndedAt: 0, taintedSessionId: null,
+        guardLabel: !scoped ? '仅看题面，禁用工具' : workspaceMode === 'new'
+          ? (mode === 'read-only' ? '新建工作区只读模式' : '新建工作区读搜约束')
+          : mode === 'read-only' ? '只读模式 + 权限边界检查' : '项目内读搜约束（应用层）',
       }
     }),
   }
@@ -837,13 +992,55 @@ function settleRound(round) {
   }
 }
 
+const SAFE_SESSION_PHASES = new Set([
+  'thinking', 'execute', 'read', 'search', 'fetch', 'edit', 'writing',
+  'compacting', 'approval', 'question', 'working', 'waiting_background', 'waiting_model',
+])
+
+function safeDoing(doing) {
+  return typeof doing === 'string' && SAFE_SESSION_PHASES.has(doing) ? doing : null
+}
+
+function sanitizeHiddenError(task) {
+  if (!task?.error) return null
+  if (task.sessionStatus === 'stop_unknown') return '尚未确认会话已停止'
+  if (task.replyStatus === 'missing') return '席位未返回有效正文'
+  if (task.replyStatus === 'cancelled') return null
+  const text = String(task.error)
+  if (text.startsWith('等待确认已超过')) return '等待确认已超时'
+  if (text.startsWith('席位回复超时')) return '席位回复超时'
+  if (text.startsWith('会话已被归档')) return '会话已归档'
+  if (text.startsWith('会话已中断')) return '会话已中断'
+  if (text.startsWith('会话未能完成启动')) return '会话未能完成启动'
+  if (text.startsWith('会话绑定状态未同步')) return '会话绑定未同步'
+  if (text.startsWith('原休眠会话唤醒失败')) return '休眠会话唤醒失败'
+  if (text.startsWith('席位启动失败')) return '席位启动失败'
+  if (text.startsWith('原会话出错') || text.startsWith('会话出现错误')) return '席位会话出错'
+  return '席位执行失败'
+}
+
+/** @returns {any} */
+function projectPublicTask(task) {
+  const { seatId, displayLabel, sessionStatus, replyStatus, visibility, durationMs } = task
+  const doing = safeDoing(task.doing)
+  if (visibility === 'hidden') {
+    return {
+      seatId, displayLabel, sessionStatus, doing, replyStatus, visibility, durationMs,
+      error: sanitizeHiddenError(task),
+    }
+  }
+  const { error = null, bodyId = null, summary = null, stance = null, bodyPreview = null, bodyChars = 0 } = task
+  return {
+    seatId, displayLabel, sessionStatus, doing, replyStatus, visibility, durationMs, error,
+    bodyId, summary, stance, bodyPreview, bodyChars,
+  }
+}
+
 /** @returns {any} */
 function projectTask(task) {
-  const { seatId, displayLabel, sessionStatus, doing, replyStatus, visibility, durationMs, error, execId } = task
-  const result = { seatId, displayLabel, sessionStatus, doing, replyStatus, visibility, durationMs, error, execId }
-  if (visibility === 'hidden') return result
-  const { bodyId, summary = null, stance = null, bodyPreview = null, bodyChars = 0 } = task
-  return { ...result, bodyId, summary, stance, bodyPreview, bodyChars }
+  const result = projectPublicTask(task)
+  result.execId = task.execId ?? null
+  return result
 }
 
 async function projectRoom(room, open = false) {
@@ -861,7 +1058,17 @@ async function projectRoom(room, open = false) {
   }
   return {
     type: 'room', open, rounds,
-    room: { ...info, brief, seats: seats.map(({ mode, lastSettledEndedAt, drainingBlindSessionId, ...seat }) => seat) },
+    room: {
+      ...info, brief,
+      seats: seats.map(seat => {
+        const { mode, lastSettledEndedAt, drainingBlindSessionId, taintedSessionId, ...visible } = seat
+        const blindConfirmNeeded = Boolean(seat.sessionId && (isTaintedBlindSeat(seat)
+          || drainingBlindSessionId === seat.sessionId
+          || rounds.some(r => r.blind && !r.settledOutcome
+            && r.seats.some(t => t.seatId === seat.seatId && t.visibility === 'hidden'))))
+        return { ...visible, blindConfirmNeeded }
+      }),
+    },
   }
 }
 
@@ -1024,6 +1231,7 @@ async function startFreshSeatSession(room, round, seat, task, prompt) {
   seat.sessionId = data.id
   seat.lastSettledEndedAt = 0
   seat.drainingBlindSessionId = null
+  seat.taintedSessionId = null
   task.targetSessionId = data.id
   task.baselineEndedAt = 0
   if (!ownedSessions) ownedSessions = new Map()
@@ -1032,22 +1240,40 @@ async function startFreshSeatSession(room, round, seat, task, prompt) {
   beginStream(data.id, room.id, round.roundNo, task.execId, true)
 }
 
+function isTaintedBlindSeat(seat) {
+  return Boolean(seat.sessionId && seat.taintedSessionId === seat.sessionId)
+}
+
+function markBlindTainted(room, seatId, sessionId = null) {
+  const seat = seatById(room, seatId)
+  const id = sessionId ?? seat.sessionId
+  if (id && seat.sessionId === id) seat.taintedSessionId = id
+}
+
 function shouldRotateBlindSeat(seat) {
   const id = seat.sessionId
   if (!id) return false
+  if (isTaintedBlindSeat(seat)) return true
   if (drainingBlindSessions.has(id)) return true
   if (seat.drainingBlindSessionId === id && !drainedBlindSessions.has(id)) return true
   return false
 }
 
 function markBlindDraining(room, round, task) {
-  if (!round.blind || task === round.synthesis) return
+  if (!round.blind || task === round.synthesis || task.visibility !== 'hidden') return
   const seat = seatById(room, task.seatId)
-  const id = task.targetSessionId ?? seat.sessionId
+  const id = seat.sessionId ?? task.targetSessionId
   if (!id) return
   drainedBlindSessions.delete(id)
   drainingBlindSessions.add(id)
   if (seat.sessionId === id) seat.drainingBlindSessionId = id
+}
+
+function isolateUnpublishedBlindTask(room, round, task) {
+  if (!round.blind || task === round.synthesis || task.visibility !== 'hidden') return
+  // 换绑时 room 先于 round 落盘，旧任务编号不能覆盖当前席位的隔离标记。
+  markBlindTainted(room, task.seatId)
+  markBlindDraining(room, round, task)
 }
 
 async function dispatchTasks(room, round, tasks) {
@@ -1116,12 +1342,8 @@ async function dispatchTasks(room, round, tasks) {
               await startFreshSeatSession(room, round, seat, task, prompt)
               return true
             })
-            if (!recovered) {
-              markBlindDraining(room, round, task)
-              throw sendErr
-            }
+            if (!recovered) throw sendErr
           } else {
-            markBlindDraining(room, round, task)
             throw sendErr
           }
         }
@@ -1134,8 +1356,7 @@ async function dispatchTasks(room, round, tasks) {
         invalidateStream(boundId)
         clearStreamEntries(boundId, round.roundNo, task.execId)
       }
-      markBlindDraining(room, round, task)
-      failTask(task, formatDispatchError(err?.message, '席位启动失败，请检查模型、权限或可用额度后重试'))
+      failTask(room, round, task, formatDispatchError(err?.message, '席位启动失败，请检查模型、权限或可用额度后重试'))
     }
   }))
   settleRound(round)
@@ -1194,25 +1415,32 @@ async function startExtra(room, message) {
   await dispatchTasks(room, round, [task])
 }
 
-function failTask(task, error, status = 'failed') {
+function failTask(room, round, task, error, status = 'failed') {
+  isolateUnpublishedBlindTask(room, round, task)
   if (!task.bodyId) task.replyStatus = status
   task.error = error
   task.sessionStatus = 'idle'
   task.doing = null
 }
 
-async function stopTask(room, task) {
-  const id = task.targetSessionId === null ? null : (task.targetSessionId ?? seatById(room, task.seatId).sessionId)
-  task.sessionStatus = 'idle'
-  if (!id) return
-  await assertOwnedSession(id, room.id, task.seatId)
+function confirmedStopped(session) {
+  return Boolean(session && !isSessionWorking(session) && (idle(session) || isFailedSession(session) || session.archived))
+}
+
+async function stopOwnedSession(room, seatId, id) {
+  await assertOwnedSession(id, room.id, seatId)
   try {
     await kettu.call('sessions.stop', { id })
   } catch {
     // 停止请求可能已经送达，仍须核对会话状态。
   }
-  const session = await kettu.call('sessions.get', id).catch(() => null)
-  if (session && (idle(session) || isFailedSession(session) || session.archived)) return
+  return confirmedStopped(await kettu.call('sessions.get', id).catch(() => null))
+}
+
+async function stopTask(room, task) {
+  const id = task.targetSessionId === null ? null : (task.targetSessionId ?? seatById(room, task.seatId).sessionId)
+  task.sessionStatus = 'idle'
+  if (!id || await stopOwnedSession(room, task.seatId, id)) return
   task.sessionStatus = 'stop_unknown'
   task.error = '尚未确认会话已停止，请查看原会话'
 }
@@ -1222,7 +1450,8 @@ async function cancelExecution(roomId, roundNo, execId = null, { revealSubmitted
   const round = await getRound(roomId, roundNo)
   const running = roundTasks(round).filter(t => t.replyStatus === 'pending' && (!execId || t.execId === execId))
   check(running.length, '这项任务已经结束')
-  if (!round.settledOutcome) {
+  const wasUnsettled = !round.settledOutcome
+  if (wasUnsettled) {
     round.cancelledAt = now()
     round.revealSubmitted = revealSubmitted
   } else {
@@ -1230,11 +1459,16 @@ async function cancelExecution(roomId, roundNo, execId = null, { revealSubmitted
   }
   for (const task of running) {
     const id = task.targetSessionId ?? seatById(room, task.seatId).sessionId
-    markBlindDraining(room, round, task)
     invalidateStream(id)
     clearStreamEntries(id, round.roundNo, task.execId)
-    failTask(task, null, 'cancelled')
+    failTask(room, round, task, null, 'cancelled')
     task.sessionStatus = 'stopping'
+  }
+  if (round.blind && wasUnsettled && !execId) {
+    // 停止盲答时包含已隐藏交卷的席位；提前亮牌时包含未产出公开正文的所有席位，防止后续公开轮复用带未公开上下文的会话。
+    for (const task of round.seats) {
+      if (!revealSubmitted || !task.bodyId) isolateUnpublishedBlindTask(room, round, task)
+    }
   }
   settleRound(round)
   await saveRoom(room, round)
@@ -1244,17 +1478,33 @@ async function cancelExecution(roomId, roundNo, execId = null, { revealSubmitted
   return room
 }
 
-async function archiveRoom(room, archiveSessions) {
+async function checkRoomStopped(room, archiveSessions = false) {
   check(!room.activeRound, '请先停止讨论')
   const seats = room.seats.filter(s => s.sessionId)
+  for (const seat of seats) {
+    if (archiveSessions) {
+      await checkSession(room, seat, { allowFailed: true })
+      continue
+    }
+    const session = await kettu.call('sessions.get', seat.sessionId).catch(() => null)
+    check(confirmedStopped(session), seat.label + '的会话仍在运行或状态未确认，请稍后重试')
+  }
+  return seats
+}
+
+async function archiveRoom(room, archiveSessions) {
+  const seats = await checkRoomStopped(room, archiveSessions)
   if (archiveSessions) {
-    for (const seat of seats) await checkSession(room, seat, { allowFailed: true })
     for (const seat of seats) {
       await assertOwnedSession(seat.sessionId, room.id, seat.seatId)
       await kettu.call('sessions.archive', { id: seat.sessionId })
     }
   }
-  for (const seat of seats) seat.sessionId = null
+  for (const seat of seats) {
+    seat.sessionId = null
+    seat.drainingBlindSessionId = null
+    seat.taintedSessionId = null
+  }
   room.archived = true
   await saveRoom(room)
 }
@@ -1292,25 +1542,25 @@ function incompleteStreamReply(streamed) {
   return INCOMPLETE_REPLY_PREFIX + streamed.text
 }
 
-async function collectReply(room, round, task, session, event, fromTurnEnded = false) {
+async function collectReply(room, round, task, session, event, binding = null) {
   const seat = seatById(room, task.seatId)
   const endedAt = session.lastTurn?.endedAt
   if (!endedAt || endedAt <= task.baselineEndedAt || endedAt <= seat.lastSettledEndedAt) return false
   const id = task.targetSessionId === null ? null : (task.targetSessionId ?? seat.sessionId)
   if (!id) return false
   // 巡检抢先收卷时无法确认旧盲答的 turnEnded 与最后分片已排空，统一登记盲答隔离。
-  if (!fromTurnEnded) markBlindDraining(room, round, task)
+  if (!binding) markBlindDraining(room, round, task)
   if (event.outcome !== 'end_turn') {
     takeStreamReply(id, round.roundNo, task.execId)
     invalidateStream(id)
     seat.lastSettledEndedAt = endedAt
     task.durationMs = event.durationMs ?? session.lastTurn.durationMs
     addUsage(room.totals, event.usage)
-    failTask(task, '会话已中断，请查看原会话后重试')
+    failTask(room, round, task, '会话已中断，请查看原会话后重试')
     return true
   }
   await assertOwnedSession(id, room.id, seat.seatId)
-  if (!fromTurnEnded) {
+  if (!binding?.complete) {
     // 巡检路径不能假定 session.output 已排空：读取失败时保留任务等待正常 turnEnded 或下一次巡检；若读回为空但有流式草稿，必须标明不完整。
     let text
     try {
@@ -1342,7 +1592,7 @@ async function collectReply(room, round, task, session, event, fromTurnEnded = f
       if (streamed?.text?.trim()) {
         text = incompleteStreamReply(streamed)
       } else {
-        failTask(task, '无法读取回复，请检查会话和插件权限')
+        failTask(room, round, task, '无法读取回复，请检查会话和插件权限')
         return true
       }
     }
@@ -1356,7 +1606,7 @@ async function finalizeReply(room, round, task, rawText) {
     text = text.slice(0, MAX_REPLY_CHARS) + '\n\n[正文过长，后续内容已截断，请查看原会话]'
   }
   if (!text) {
-    failTask(task, '席位没有返回正文', 'missing')
+    failTask(room, round, task, '席位没有返回正文', 'missing')
     return true
   }
   const bodyId = await newId(room.id + '_reply')
@@ -1397,33 +1647,46 @@ function setWaiting(task, waiting) {
 
 async function reconcile(room, round, task, error = false) {
   const seat = seatById(room, task.seatId)
+  if (task.targetSessionId && seat.sessionId && task.targetSessionId !== seat.sessionId) {
+    const seatOwner = await ownerOf(seat.sessionId)
+    if (!seatOwner || (seatOwner.roomId === room.id && seatOwner.seatId === seat.seatId)) {
+      // 房间先于登记表和轮次写入。先恢复当前绑定的拦截，再停止新会话，不能收取旧回复。
+      for (const id of [task.targetSessionId, seat.sessionId]) {
+        invalidateStream(id)
+        clearStreamEntries(id, round.roundNo, task.execId)
+      }
+      await syncSessionRegistry(room, false)
+      task.targetSessionId = seat.sessionId
+      failTask(room, round, task, '会话绑定状态未同步，请重试')
+      await stopTask(room, task)
+      return true
+    }
+  }
   if (task.replyStatus === 'pending' && task.targetSessionId === null) {
     // 轮换或新建会话中途进程重启：目标会话从未绑定，绝不能去读旧会话的 lastTurn。
-    failTask(task, '会话未能完成启动，请重试')
+    failTask(room, round, task, '会话未能完成启动，请重试')
     return true
   }
   const boundId = task.targetSessionId ?? seat.sessionId
+  const session = boundId && await kettu.call('sessions.get', boundId).catch(() => null)
   if (boundId) {
     const owner = await ownerOf(boundId)
-    if (!owner || owner.roomId !== room.id || owner.seatId !== seat.seatId) {
-      // 换绑写入中途崩溃导致目标会话与登记表不一致：若目标会话仍归属同 Agent 且存在，先补齐登记表并继续对账，否则安全结束避免永久锁房。
-      const candidate = await kettu.call('sessions.get', boundId).catch(() => null)
-      if (candidate && !candidate.archived && candidate.agent === seat.agent
-        && (candidate.projectKey ?? null) === (room.projectKey ?? null)) {
-        seat.sessionId = boundId
-        if (!ownedSessions) ownedSessions = new Map()
-        ownedSessions.set(boundId, { roomId: room.id, seatId: seat.seatId,
-          toolPolicy: room.toolPolicy, projectPath: room.projectPath })
-        await saveRoom(room, round)
-      } else {
-        failTask(task, '会话绑定状态未同步，请重试')
-        return true
-      }
+    // 冷启动按房间补齐的拦截登记不能代替收卷前对实际会话的核验。
+    const drifted = session && (session.agent !== seat.agent || (session.projectKey ?? null) !== (room.projectKey ?? null))
+    const conflict = owner && (owner.roomId !== room.id || owner.seatId !== seat.seatId)
+    if (conflict || (drifted && (!owner || task.replyStatus === 'pending')) || (!owner && (!session || session.archived))) {
+      failTask(room, round, task, '会话绑定状态未同步，请重试')
+      return true
+    }
+    if (!owner) {
+      seat.sessionId = boundId
+      ownedSessions.set(boundId, { roomId: room.id, seatId: seat.seatId,
+        toolPolicy: room.toolPolicy, projectPath: room.projectPath })
+      await saveRoom(room, round)
     }
   }
-  const session = boundId && await kettu.call('sessions.get', boundId).catch(() => null)
   if (task.replyStatus !== 'pending') {
-    if (session && (idle(session) || isFailedSession(session) || session.archived)) {
+    if (confirmedStopped(session)) {
       task.sessionStatus = 'idle'
       task.error = null
       return true
@@ -1432,10 +1695,9 @@ async function reconcile(room, round, task, error = false) {
   }
   if (session?.lastTurn && await collectReply(room, round, task, session, session.lastTurn)) return true
   if (error || session?.attention === 'error' || session?.state === 'failed' || session?.archived) {
-    markBlindDraining(room, round, task)
     invalidateStream(boundId)
     clearStreamEntries(boundId, round.roundNo, task.execId)
-    failTask(task, session?.state === 'failed'
+    failTask(room, round, task, session?.state === 'failed'
       ? '原会话出错，可直接重试（将自动使用新会话）或查看原会话'
       : '会话出现错误，请查看原会话')
     return true
@@ -1446,10 +1708,9 @@ async function reconcile(room, round, task, error = false) {
   }
   const waiting = task.sessionStatus === 'waiting_user'
   if (now() >= (waiting ? task.waitingDeadlineAt : task.deadlineAt)) {
-    markBlindDraining(room, round, task)
     invalidateStream(boundId)
     clearStreamEntries(boundId, round.roundNo, task.execId)
-    failTask(task, waiting ? '等待确认已超过 15 分钟' : '席位回复超时')
+    failTask(room, round, task, waiting ? '等待确认已超过 15 分钟' : '席位回复超时')
     await stopTask(room, task)
     return true
   }
@@ -1597,7 +1858,7 @@ async function activeTask(id) {
   const owner = await ownerOf(id)
   if (!owner) return
   const room = await getRoom(owner.roomId)
-  if (!room.activeRound) return
+  if (!room.activeRound || seatById(room, owner.seatId).sessionId !== id) return
   const round = await getRound(room.id, room.activeRound)
   const task = roundTasks(round).find(t => t.seatId === owner.seatId && t.replyStatus === 'pending'
     && (t.targetSessionId === undefined || t.targetSessionId === id))
@@ -1648,7 +1909,9 @@ async function maybeRecoverHibernatedSession(room, round, task) {
     const prompt = await buildPrompt(room, round, seat, task === round.synthesis)
     await startFreshSeatSession(room, round, seat, task, prompt)
   } catch (err) {
-    failTask(task, formatDispatchError(err?.message, '原休眠会话唤醒失败，自动重建会话也未成功'))
+    invalidateStream(id)
+    clearStreamEntries(id, round.roundNo, task.execId)
+    failTask(room, round, task, formatDispatchError(err?.message, '原休眠会话唤醒失败，自动重建会话也未成功'))
   }
   return true
 }
@@ -1689,13 +1952,11 @@ async function handleSession(type, event, capturedBinding = null) {
   if (type === 'turnEnded') {
     const binding = resolveOutputBinding(id, room, round, task, capturedBinding)
     if (!binding) return
-    if (!await collectReply(room, round, task, session, event, binding.complete)) return
+    if (!await collectReply(room, round, task, session, event, binding)) return
   } else if (type === 'archived') {
-    drainingBlindSessions.delete(id)
-    drainedBlindSessions.add(id)
     invalidateStream(id)
     clearStreamEntries(id, round.roundNo, task.execId)
-    failTask(task, '会话已被归档，请解除绑定后重试')
+    failTask(room, round, task, '会话已被归档，请解除绑定后重试')
   } else if (event.reason === 'error') {
     const live = await kettu.call('sessions.get', id).catch(() => null)
     if (isStaleErrorEvent(session, live)) return
@@ -1707,7 +1968,7 @@ async function handleSession(type, event, capturedBinding = null) {
   } else {
     const waiting = event.reason === 'permission' || !!session.waiting || session.state === 'awaiting_permission'
     const changed = setWaiting(task, waiting)
-    task.doing = session.doing ?? null
+    task.doing = safeDoing(session.doing)
     queueUpdate(id, { ...target, type: 'seat:activity', sessionStatus: task.sessionStatus,
       doing: task.doing, waiting: session.waiting ?? Number(waiting) })
     if (!changed) return
@@ -1718,6 +1979,7 @@ async function handleSession(type, event, capturedBinding = null) {
 
 // ===== src/main/views.js =====
 const fallbackId = 'roundtable-fallback'
+const toolCardId = 'roundtable-progress'
 
 function post(message, frame = null) {
   return kettu.call('ui.postMessage', message, frame ? { frame } : { view: 'roundtable' })
@@ -1730,6 +1992,7 @@ async function publishRoom(room) {
   const attention = index.rooms.reduce((sum, r) => sum + (r.archived ? 0 : (r.attentionCount || 0)), 0)
   await kettu.call('ui.setBadge', 'roundtable-page', attention > 0 ? attention : null)
   await kettu.call('views.refresh', { view: fallbackId })
+  await kettu.call('views.refresh', { view: toolCardId })
 }
 
 function seatStatus(task) {
@@ -1738,6 +2001,492 @@ function seatStatus(task) {
   if (task.sessionStatus === 'stop_unknown') return '等待确认停止'
   if (task.replyStatus === 'replied' && task.visibility === 'hidden') return '已回复，等待亮牌'
   return { pending: '正在回复', replied: '已回复', cancelled: '已取消', missing: '没有回复', failed: '回复失败' }[task.replyStatus]
+}
+
+function formatShortDuration(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  const sec = Math.round(ms / 1000)
+  return sec < 60 ? sec + 's' : Math.floor(sec / 60) + 'm ' + (sec % 60) + 's'
+}
+
+function parseToolOutputObject(output) {
+  if (typeof output !== 'string') return null
+  try {
+    const value = JSON.parse(output)
+    const result = typeof value === 'string' ? JSON.parse(value) : value
+    return result && typeof result === 'object' && !Array.isArray(result) ? result : null
+  } catch {
+    return null
+  }
+}
+
+const toolCardActions = new Map([
+  ['create_room', ['create']],
+  ['send_followup', ['discuss', 'cross_exam']],
+  ['finish_round', ['synthesize', 'reveal', 'stop', 'archive']],
+])
+
+function resolveToolCardBinding(subject) {
+  const tool = subject?.tool
+  if (subject?.slot !== 'thread.tool-card' || subject.id !== 'roundtable-tool-card'
+    || !toolCardActions.has(tool?.name) || !['running', 'completed', 'failed', 'cancelled'].includes(tool.status)) {
+    return { phase: 'invalid' }
+  }
+  const input = tool.input && typeof tool.input === 'object' ? tool.input : {}
+  const inputRoomId = typeof input.roomId === 'string' && input.roomId.startsWith('room_') ? input.roomId : null
+  const defaultAction = tool.name === 'create_room'
+    ? 'create'
+    : tool.name === 'send_followup'
+      ? (typeof input.kind === 'string' ? input.kind : 'discuss')
+      : (typeof input.action === 'string' ? input.action : 'finish')
+  if (tool.status === 'failed' || tool.status === 'cancelled') {
+    return {
+      phase: tool.status,
+      toolName: tool.name,
+      action: defaultAction,
+      roomId: inputRoomId,
+      message: cleanInlineText(tool.output || '', 240),
+    }
+  }
+  if (tool.status === 'running') {
+    return {
+      phase: 'running',
+      toolName: tool.name,
+      action: defaultAction,
+      roomId: inputRoomId,
+      title: typeof input.title === 'string' ? cleanInlineText(input.title, 120) : null,
+    }
+  }
+  const parsed = parseToolOutputObject(tool.output)
+  const roomId = parsed?.roomId
+  if (typeof roomId !== 'string' || !/^room_[\w-]+$/.test(roomId)
+    || ('roomId' in input && input.roomId !== roomId)) return { phase: 'unbound' }
+  // 旧输出只含顶层轮次。新版 card.roundNo 锚定本次操作，可能与房间最新轮次不同。
+  const { card } = parsed
+  if (card !== undefined && card?.v !== 1) return { phase: 'unbound' }
+  const action = card ? card.action : defaultAction
+  const roundNo = card ? card.roundNo : parsed.roundNo
+  if (!toolCardActions.get(tool.name).includes(action)
+    || (tool.name === 'send_followup' && input.kind !== undefined && input.kind !== action)
+    || (tool.name === 'finish_round' && input.action !== undefined && input.action !== action)
+    || (tool.name === 'finish_round' && input.roundNo !== undefined && input.roundNo !== roundNo)) {
+    return { phase: 'unbound' }
+  }
+  const allowZero = tool.name === 'create_room' || (tool.name === 'finish_round' && action === 'archive')
+  if (!Number.isSafeInteger(roundNo) || roundNo < (allowZero ? 0 : 1)) return { phase: 'unbound' }
+  return { phase: 'bound', toolName: tool.name, roomId, roundNo, action }
+}
+
+function roundKindLabel(round) {
+  if (round.kind === 'cross_exam') return '匿名交叉质疑'
+  if (round.blind) return '盲答'
+  return '自由讨论'
+}
+
+function seatBadgeTone(task) {
+  if (task.sessionStatus === 'waiting_user' || task.sessionStatus === 'stop_unknown') return 'warning'
+  if (task.replyStatus === 'failed' || task.replyStatus === 'missing') return 'danger'
+  if (task.replyStatus === 'replied') return 'success'
+  if (task.replyStatus === 'pending') return 'info'
+  return 'neutral'
+}
+
+function buildSeatRow(task, blindActive) {
+  const status = seatStatus(task)
+  const dur = task.visibility === 'revealed' && task.durationMs ? formatShortDuration(task.durationMs) : ''
+  let subtitle
+  if (task.visibility === 'hidden') {
+    subtitle = task.error || undefined
+  } else if (task.summary) {
+    subtitle = cleanInlineText(task.summary, 140)
+  } else if (task.error) {
+    subtitle = cleanInlineText(task.error, 140)
+  }
+  /** @type {import('@kettuai/plugin-api').ViewRow} */
+  const row = {
+    id: task.seatId,
+    title: task.displayLabel,
+    badges: [{ text: status, tone: seatBadgeTone(task) }],
+    end: dur || (blindActive && task.replyStatus === 'replied' ? '已隐藏' : undefined),
+  }
+  if (subtitle) row.subtitle = subtitle
+  return row
+}
+
+function findFocusTarget(room, round, isSynthesisCard) {
+  if (room.archived || room.activeRound !== round.roundNo || (isSynthesisCard && !round.synthesis)) return null
+  const tasks = isSynthesisCard ? [round.synthesis] : roundTasks(round)
+  const candidate = tasks.find(t => t.sessionStatus === 'waiting_user')
+    ?? tasks.find(t => t.sessionStatus === 'stop_unknown')
+    ?? null
+  if (!candidate) return null
+  const seat = room.seats.find(s => s.seatId === candidate.seatId)
+  if (!seat?.sessionId || (candidate.targetSessionId ?? seat.sessionId) !== seat.sessionId) return null
+  const kind = candidate === round.synthesis ? 'synthesis' : 'seat'
+  return { task: candidate, seat, kind }
+}
+
+/** @returns {import('@kettuai/plugin-api').DisclosureBlock} */
+function buildSynthesisDisclosure(synthesis, parsed) {
+  /** @type {import('@kettuai/plugin-api').PageBlock[]} */
+  const blocks = []
+  if (parsed?.structured && parsed.sections) {
+    const order = [
+      ['decisions', '待用户拍板清单'],
+      ['consensus', '已达成共识'],
+      ['disputes', '未解决的核心分歧'],
+      ['minority', '少数派保留意见'],
+      ['gaps', '证据缺口与冲突'],
+    ]
+    for (const [key, label] of order) {
+      const content = parsed.sections[key]
+      if (!content) continue
+      blocks.push({ type: 'heading', level: 3, text: label })
+      blocks.push({ type: 'text', text: content })
+    }
+    if (parsed.truncated) {
+      blocks.push({ type: 'text', muted: true, text: '部分分段已截断，请点击「打开圆桌」查看完整总结。' })
+    }
+  } else {
+    blocks.push({
+      type: 'text',
+      text: synthesis.summary || '总结已生成，请点击「打开圆桌」查看完整正文。',
+    })
+    blocks.push({
+      type: 'text',
+      muted: true,
+      text: '未识别到标准五段标题，已展示公开摘要。',
+    })
+  }
+  return {
+    type: 'disclosure',
+    id: 'rt-summary',
+    title: parsed?.structured ? '展开五段式总结' : '展开总结摘要',
+    note: parsed?.decisionCount > 0 ? parsed.decisionCount + ' 项待拍板' : '已公开',
+    open: false,
+    blocks,
+  }
+}
+
+/** @returns {Promise<import('@kettuai/plugin-api').PageViewData>} */
+async function toolCardPage(subject) {
+  const binding = resolveToolCardBinding(subject)
+  /** @type {import('@kettuai/plugin-api').ViewAction} */
+  const openListAction = { id: 'open-list', label: '打开圆桌讨论室', open: { view: 'roundtable' } }
+  if (binding.phase === 'invalid') {
+    return { blocks: [{ type: 'empty', id: 'rt-empty', title: '圆桌状态暂不可用' }], actions: [openListAction] }
+  }
+  if (binding.phase === 'running') {
+    const label = binding.toolName === 'create_room'
+      ? (binding.title ? '正在创建圆桌：' + binding.title : '正在创建圆桌…')
+      : binding.toolName === 'send_followup'
+        ? '正在发起新一轮讨论…'
+        : binding.action === 'synthesize'
+          ? '正在安排主持席生成总结…'
+          : '正在更新圆桌状态…'
+    /** @type {import('@kettuai/plugin-api').PageViewData} */
+    const page = {
+      blocks: [
+        { type: 'heading', id: 'rt-head', level: 3, text: label, badges: [{ text: '处理中', tone: 'info' }] },
+        { type: 'text', id: 'rt-info', muted: true, text: '完成后将在此展示实时进度与结果。' },
+      ],
+      actions: binding.roomId
+        ? [{ id: 'open-room', label: '打开圆桌', open: { view: 'roundtable', params: { roomId: binding.roomId } } }]
+        : [],
+    }
+    return page
+  }
+  if (binding.phase === 'failed' || binding.phase === 'cancelled') {
+    return {
+      blocks: [{
+        type: 'notice',
+        id: 'rt-notice',
+        tone: binding.phase === 'failed' ? 'danger' : 'warning',
+        title: binding.phase === 'failed' ? '圆桌操作未成功' : '圆桌操作已取消',
+        text: binding.message || '请检查房间状态或重试。',
+      }],
+      actions: binding.roomId
+        ? [{ id: 'open-room', label: '打开圆桌', open: { view: 'roundtable', params: { roomId: binding.roomId } } }]
+        : [openListAction],
+    }
+  }
+  if (binding.phase === 'unbound') {
+    return {
+      blocks: [{
+        type: 'notice',
+        id: 'rt-notice',
+        tone: 'info',
+        title: '圆桌操作已完成',
+        text: '无法从此次工具输出定位房间，可直接在圆桌讨论室查看。',
+      }],
+      actions: [openListAction],
+    }
+  }
+  const room = await load(roomKey(binding.roomId))
+  if (!room) {
+    return {
+      blocks: [{ type: 'empty', id: 'rt-empty', title: '该圆桌记录已删除', description: '原房间记录已从本地存储移除。' }],
+      actions: [openListAction],
+    }
+  }
+  const openRoomAction = { id: 'open-room', label: '打开圆桌', open: { view: 'roundtable', params: { roomId: room.id } } }
+  if (binding.action === 'archive' || room.archived) {
+    return {
+      blocks: [
+        { type: 'heading', id: 'rt-head', level: 3, text: room.title, badges: [{ text: '已归档', tone: 'neutral' }] },
+        { type: 'text', id: 'rt-info', muted: true, text: '共 ' + room.lastRoundNo + ' 轮 · ' + room.seats.length + ' 个席位' },
+      ],
+      actions: [openRoomAction],
+    }
+  }
+  const targetRoundNo = binding.roundNo
+  if (!targetRoundNo) {
+    return {
+      blocks: [
+        { type: 'heading', id: 'rt-head', level: 3, text: room.title, badges: [{ text: '待开始', tone: 'neutral' }] },
+        { type: 'text', id: 'rt-info', muted: true, text: '已配置 ' + room.seats.length + ' 个席位，尚未开启第 1 轮。' },
+      ],
+      actions: [openRoomAction],
+    }
+  }
+  const round = await load(roundKey(room.id, targetRoundNo))
+  if (!round) {
+    return {
+      blocks: [{ type: 'empty', id: 'rt-empty', title: room.title, description: '找不到第 ' + targetRoundNo + ' 轮记录。' }],
+      actions: [openRoomAction],
+    }
+  }
+
+  const seats = round.seats.map(projectPublicTask)
+  const synthesis = round.synthesis ? {
+    ...projectPublicTask(round.synthesis),
+    chairSeatId: round.synthesis.seatId,
+    chairLabel: round.synthesis.displayLabel,
+  } : null
+  const total = seats.length
+  const replied = seats.filter(t => t.replyStatus === 'replied').length
+  const pending = seats.filter(t => t.replyStatus === 'pending').length
+  const failed = seats.filter(t => t.replyStatus === 'failed' || t.replyStatus === 'missing').length
+  const waiting = seats.filter(t => t.sessionStatus === 'waiting_user')
+  const stopUnknown = seats.filter(t => t.sessionStatus === 'stop_unknown')
+  const isSynthesisCard = binding.action === 'synthesize'
+  const isHistorical = targetRoundNo < room.lastRoundNo && !isSynthesisCard
+  const blindActive = Boolean(round.blind && !round.settledOutcome)
+  const focus = findFocusTarget(room, round, isSynthesisCard)
+
+  /** @type {import('@kettuai/plugin-api').ViewAction[]} */
+  const actions = []
+  if (focus) {
+    const needsBlindConfirm = Boolean(round.blind && focus.task !== round.synthesis && focus.task.visibility === 'hidden')
+    /** @type {import('@kettuai/plugin-api').ViewAction} */
+    const focusAction = {
+      id: ['focus', focus.kind, round.roundNo, focus.seat.seatId, focus.task.execId ?? ''].join(':'),
+      label: focus.task.sessionStatus === 'waiting_user' ? '去处理：' + focus.task.displayLabel.slice(0, 20) : '查看会话',
+      primary: true,
+    }
+    if (needsBlindConfirm) {
+      focusAction.confirm = '进入席位原会话处理确认？原会话中可能包含尚未亮牌的内容。'
+    }
+    actions.push(focusAction)
+  }
+  actions.push(openRoomAction)
+
+  // 1. 历史轮次或停止/亮牌紧凑回看态：保持极简，避免旧卡抢占对话流视觉
+  if (isHistorical || binding.action === 'stop' || binding.action === 'reveal') {
+    const outcomeText = round.settledOutcome === 'stopped'
+      ? (round.blind ? '盲答已停止' : '已停止')
+      : round.settledOutcome === 'early_revealed'
+        ? '已提前亮牌'
+        : round.settledOutcome === 'revealed'
+          ? '已亮牌'
+          : round.settledOutcome === 'completed'
+            ? '已完成'
+            : '进行中'
+    const summaryLine = round.settledOutcome === 'stopped' && round.blind
+      ? '本轮盲答已停止，未公开回复保持隐藏。'
+      : '有效回复 ' + replied + '/' + total + (failed ? ' · 异常 ' + failed : '') + (stopUnknown.length ? ' · 等待确认停止 ' + stopUnknown.length : '')
+    return {
+      blocks: [
+        {
+          type: 'heading',
+          id: 'rt-head',
+          level: 3,
+          text: room.title,
+          badges: [
+            { text: '第 ' + targetRoundNo + ' 轮 · ' + roundKindLabel(round), tone: 'neutral' },
+            { text: outcomeText, tone: stopUnknown.length ? 'warning' : round.settledOutcome === 'stopped' ? 'neutral' : 'success' },
+          ],
+        },
+        { type: 'text', id: 'rt-info', muted: true, text: summaryLine },
+      ],
+      actions,
+    }
+  }
+
+  // 2. 总结卡片（或本最新轮已有总结）
+  if (synthesis && (isSynthesisCard || targetRoundNo === room.lastRoundNo)) {
+    /** @type {import('@kettuai/plugin-api').PageBlock[]} */
+    const blocks = []
+    if (synthesis.replyStatus === 'replied' && synthesis.visibility === 'revealed' && synthesis.bodyId) {
+      const { text } = await publicBody(synthesis.bodyId)
+      const parsed = parseSynthesis(text)
+      /** @type {import('@kettuai/plugin-api').ViewBadge[]} */
+      const badges = [{ text: '第 ' + targetRoundNo + ' 轮 · 总结完成', tone: 'success' }]
+      if (parsed.decisionCount > 0) badges.push({ text: '待拍板 ' + parsed.decisionCount + ' 项', tone: 'info' })
+      blocks.push({ type: 'heading', id: 'rt-head', level: 3, text: room.title, badges })
+      const lead = parsed.structured && parsed.sections?.consensus
+        ? cleanInlineText(parsed.sections.consensus, 240)
+        : cleanInlineText(synthesis.summary || text, 240)
+      if (lead) blocks.push({ type: 'text', id: 'rt-synth-lead', text: lead })
+      blocks.push(buildSynthesisDisclosure(synthesis, parsed))
+      return { blocks, actions: [openRoomAction] }
+    }
+    const synthTone = synthesis.sessionStatus === 'waiting_user' || synthesis.sessionStatus === 'stop_unknown'
+      ? 'warning'
+      : synthesis.replyStatus === 'failed' || synthesis.replyStatus === 'missing'
+        ? 'danger'
+        : synthesis.replyStatus === 'cancelled' ? 'neutral' : 'info'
+    blocks.push({
+      type: 'heading',
+      id: 'rt-head',
+      level: 3,
+      text: room.title,
+      badges: [
+        { text: '第 ' + targetRoundNo + ' 轮 · 总结', tone: 'neutral' },
+        { text: seatStatus(synthesis), tone: synthTone },
+      ],
+    })
+    if (synthesis.sessionStatus === 'waiting_user') {
+      blocks.push({
+        type: 'notice',
+        id: 'rt-notice',
+        tone: 'warning',
+        title: synthesis.displayLabel + ' 正在等待确认',
+        text: '请点击下方按钮前往主持席会话处理后继续生成总结。',
+      })
+    } else if (synthesis.replyStatus === 'failed' || synthesis.replyStatus === 'missing' || synthesis.sessionStatus === 'stop_unknown') {
+      blocks.push({
+        type: 'notice',
+        id: 'rt-notice',
+        tone: synthesis.sessionStatus === 'stop_unknown' ? 'warning' : 'danger',
+        title: '总结未能完成',
+        text: synthesis.error || '请打开圆桌重试或切换主持席。',
+      })
+    } else if (synthesis.replyStatus === 'cancelled') {
+      blocks.push({ type: 'text', id: 'rt-info', muted: true, text: '总结已停止，可打开圆桌重新发起总结。' })
+    } else {
+      blocks.push({
+        type: 'text',
+        id: 'rt-info',
+        muted: true,
+        text: '主持席 ' + synthesis.displayLabel + ' 正在汇总已公开观点与待拍板清单…',
+      })
+    }
+    return { blocks, actions }
+  }
+
+  // 3. 主轮实时进度 / 待确认 / 异常 / 已亮牌
+  /** @type {import('@kettuai/plugin-api').PageBlock[]} */
+  const blocks = []
+  /** @type {import('@kettuai/plugin-api').ViewBadge} */
+  const stateBadge = waiting.length
+    ? { text: waiting.length + ' 席等待确认', tone: 'warning' }
+    : stopUnknown.length
+      ? { text: '等待确认停止', tone: 'warning' }
+      : pending > 0
+        ? { text: blindActive ? '盲答中 · 尚未亮牌' : '讨论中', tone: 'info' }
+        : round.settledOutcome === 'stopped'
+          ? { text: round.blind ? '盲答已停止' : '已停止', tone: 'neutral' }
+          : failed > 0 && replied === 0
+            ? { text: '本轮异常', tone: 'danger' }
+            : { text: round.blind ? '已亮牌' : '本轮完成', tone: 'success' }
+
+  blocks.push({
+    type: 'heading',
+    id: 'rt-head',
+    level: 3,
+    text: room.title,
+    badges: [
+      { text: '第 ' + targetRoundNo + ' 轮 · ' + roundKindLabel(round), tone: 'neutral' },
+      stateBadge,
+    ],
+  })
+
+  if (waiting.length) {
+    blocks.push({
+      type: 'notice',
+      id: 'rt-notice',
+      tone: 'warning',
+      title: waiting.map(t => t.displayLabel).join('、') + ' 正在等待你的确认',
+      text: blindActive
+        ? '处理确认前该轮盲答仍保持隐藏；完成后可自动收齐亮牌。'
+        : '点击下方按钮可直接前往对应席位会话处理。',
+    })
+  } else if (stopUnknown.length) {
+    blocks.push({
+      type: 'notice',
+      id: 'rt-notice',
+      tone: 'warning',
+      title: '尚未确认席位已停止',
+      text: stopUnknown.map(t => t.displayLabel).join('、') + ' 的会话停止状态未确认，请查看原会话。',
+    })
+  } else if (round.settledOutcome === 'stopped' && round.blind) {
+    blocks.push({
+      type: 'notice',
+      id: 'rt-notice',
+      tone: 'neutral',
+      title: '盲答已停止',
+      text: '未公开回复已保持隐藏，后续新轮将使用干净会话。',
+    })
+  } else if (pending > 0) {
+    blocks.push({
+      type: 'progress',
+      id: 'rt-progress',
+      done: replied,
+      total: Math.max(1, total),
+      label: blindActive
+        ? '已收 ' + replied + '/' + total + ' 席（收齐后自动亮牌）'
+        : '已回复 ' + replied + '/' + total + ' 席',
+      note: failed ? '另有 ' + failed + ' 席失败' : undefined,
+      tone: failed ? 'warning' : 'info',
+    })
+  } else if (failed > 0) {
+    blocks.push({
+      type: 'notice',
+      id: 'rt-notice',
+      tone: replied > 0 ? 'warning' : 'danger',
+      title: '有效回复 ' + replied + '/' + total + ' 席，异常 ' + failed + ' 席',
+      text: '可打开圆桌查看已公开回复或重试失败席位。',
+    })
+  }
+
+  blocks.push({
+    type: 'list',
+    id: 'rt-seats',
+    rows: seats.map(t => buildSeatRow(t, blindActive)),
+  })
+
+  return { blocks, actions }
+}
+
+/** @param {import('@kettuai/plugin-api').ViewActionRequest} event */
+async function toolCardAction({ action, subject = undefined }) {
+  check(typeof action === 'string' && action.startsWith('focus:'), '工具卡片不支持这项操作')
+  const binding = resolveToolCardBinding(subject)
+  check(binding.phase === 'bound', '无法定位此次工具调用对应的圆桌')
+  check(binding.action !== 'archive', '归档卡片不支持跳转会话')
+  const parts = action.split(':')
+  const [, kind, roundNo, seatId, execId] = parts
+  check(parts.length === 5 && roundNo === String(binding.roundNo), '轮次不匹配或操作已失效')
+  const room = await getRoom(binding.roomId)
+  const round = await getRound(room.id, binding.roundNo)
+  const focus = findFocusTarget(room, round, binding.action === 'synthesize')
+  check(focus && focus.kind === kind && focus.seat.seatId === seatId && (focus.task.execId ?? '') === execId,
+    '该席位当前不需要手动处理或操作已失效')
+  const { seat } = focus
+  await assertOwnedSession(seat.sessionId, room.id, seat.seatId)
+  await kettu.call('ui.focusSession', seat.sessionId)
+  return { notice: '已切换到 ' + seat.label }
 }
 
 async function fallbackPage(params) {
@@ -1940,20 +2689,34 @@ async function command(message, frame = null, params = {}) {
     case 'seat:unbind': {
       const seat = seatById(room, seatId)
       const round = room.activeRound && await getRound(room.id, room.activeRound)
+      const task = round && roundTasks(round).find(t => t.seatId === seatId && t.sessionStatus !== 'idle')
+      if (seat.sessionId) {
+        const session = !task && await kettu.call('sessions.get', seat.sessionId).catch(() => null)
+        if (!confirmedStopped(session) && !await stopOwnedSession(room, seatId, seat.sessionId)) {
+          const reason = '尚未确认会话已停止，已保留席位绑定，请稍后重试'
+          if (task) {
+            task.sessionStatus = 'stop_unknown'
+            task.error = reason
+            await saveRoom(room, round)
+            await publishRoom(room)
+          }
+          throw new Error(reason)
+        }
+      }
       if (round) {
-        const task = roundTasks(round).find(t => t.seatId === seatId && t.sessionStatus !== 'idle')
         if (task) {
-          drainingBlindSessions.delete(seat.sessionId)
-          drainedBlindSessions.delete(seat.sessionId)
           invalidateStream(seat.sessionId)
           clearStreamEntries(seat.sessionId, round.roundNo, task.execId)
-          failTask(task, '已解除绑定', 'cancelled')
+          failTask(room, round, task, '已解除绑定', 'cancelled')
         }
         settleRound(round)
       }
+      drainingBlindSessions.delete(seat.sessionId)
+      drainedBlindSessions.delete(seat.sessionId)
       seat.sessionId = null
       seat.lastSettledEndedAt = 0
       seat.drainingBlindSessionId = null
+      seat.taintedSessionId = null
       await saveRoom(room, round)
       break
     }
@@ -2009,11 +2772,13 @@ kettu.on('workspace.changed', ({ lists }) => {
     return withLock(() => command({ type: 'catalog:refresh' }))
   }
 })
-kettu.on('view.data', ({ view, params }) => {
+kettu.on('view.data', ({ view, params, subject }) => {
   if (view === fallbackId) return withLock(() => fallbackPage(params))
+  if (view === toolCardId) return withLock(() => toolCardPage(subject))
 })
 kettu.on('view.action', event => {
   if (event.view === fallbackId) return withLock(() => fallbackAction(event)).catch(e => ({ error: e.message }))
+  if (event.view === toolCardId) return withLock(() => toolCardAction(event)).catch(e => ({ error: e.message }))
 })
 kettu.on('action.run', async ({ action }) => {
   if (action === 'open-roundtable') await kettu.call('ui.openView', 'roundtable')
@@ -2035,13 +2800,14 @@ function handleUiMessage({ view, frame, message, params }) {
 kettu.on('ui.message', handleUiMessage)
 
 // ===== src/main/tools.js =====
-function toolRoom(room) {
-  return {
+function toolRoom(room, card = null) {
+  const base = {
     roomId: room.id, title: room.title, mode: room.mode, toolPolicy: room.toolPolicy,
     status: roomSummary(room).status, roundNo: room.activeRound ?? room.lastRoundNo,
     seats: room.seats.map(({ seatId, label, agent, model, effort, sessionId }) =>
       ({ seatId, label, agent, model, effort, sessionId })),
   }
+  return card ? { ...base, card: { v: 1, roundNo: card.roundNo, action: card.action } } : base
 }
 
 // 新席位可能在 start_session 返回前调用工具。等派发登记完成，再检查调用方。
@@ -2130,11 +2896,11 @@ exports.create_room = async (args, ctx) => {
     }
   })
   const room = await requestRoom(input, null, true)
-  if (args.openView !== false) {
+  if (args.openView === true) {
     await kettu.call('ui.openView', 'roundtable', { roomId: room.id }).catch(() => {})
     await post(await projectRoom(room, true))
   }
-  return toolRoom(room)
+  return toolRoom(room, { roundNo: room.lastRoundNo, action: 'create' })
 }
 
 exports.get_room = async (args, ctx) => {
@@ -2143,12 +2909,25 @@ exports.get_room = async (args, ctx) => {
     const view = await projectRoom(room)
     const rounds = args.roundNo == null ? view.rounds : view.rounds.filter(r => r.roundNo === args.roundNo)
     check(args.roundNo == null || rounds.length, '找不到这一轮讨论')
-    if (args.includeFullText) {
-      const replies = rounds.flatMap(roundTasks).filter(t => t.visibility === 'revealed' && t.bodyId)
-      await Promise.all(replies.map(async t => {
-        t.text = (await publicBody(t.bodyId)).text.slice(0, 12000)
-      }))
-    }
+    await Promise.all(rounds.map(async round => {
+      const s = round.synthesis
+      if (s?.visibility === 'revealed' && s.bodyId) {
+        const { text } = await publicBody(s.bodyId)
+        const parsed = parseSynthesis(text)
+        if (parsed.structured) {
+          s.sections = parsed.sections
+          s.sectionsTruncated = parsed.truncated
+          s.decisionCount = parsed.decisionCount
+        }
+        if (args.includeFullText) s.text = text.slice(0, 12000)
+      }
+      if (args.includeFullText) {
+        const replies = round.seats.filter(t => t.visibility === 'revealed' && t.bodyId)
+        await Promise.all(replies.map(async t => {
+          t.text = (await publicBody(t.bodyId)).text.slice(0, 12000)
+        }))
+      }
+    }))
     return { ...toolRoom(room), maxRounds: room.maxRounds, rounds }
   })
 }
@@ -2173,7 +2952,7 @@ exports.send_followup = async (args, ctx) => {
     const targetSeatIds = rawTargets?.length ? rawTargets.map(name => resolveToolSeat(room, name)) : undefined
     const updated = await startRound(room, { kind, userPrompt: prompt, targetSeatIds, blind, interruptRunning })
     await publishRoom(updated)
-    return toolRoom(updated)
+    return toolRoom(updated, { roundNo: updated.lastRoundNo, action: kind })
   })
 }
 
@@ -2212,6 +2991,6 @@ exports.finish_round = async (args, ctx) => {
       default: throw new Error('请选择总结、亮牌、停止或归档')
     }
     await publishRoom(room)
-    return toolRoom(room)
+    return toolRoom(room, { roundNo, action: args.action })
   })
 }

@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "id": "review-decision",
+  "version": "0.1.0",
+  "name": {
+    "en": "Review Decision",
+    "zh-CN": "评审拍板卡"
+  },
+  "description": {
+    "en": "Compare options and send your decision back to chat.",
+    "zh-CN": "对比方案与取舍，一键把拍板选择发回当前对话。"
+  },
+  "use": "compares options and tradeoffs or asks the user to pick a decision",
+  "columns": ["Topic", "Option", "Reason", "Tradeoff"],
+  "license": "MIT"
+}

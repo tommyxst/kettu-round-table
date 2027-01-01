@@ -273,6 +273,133 @@ function parseReply(text) {
   return { summary: summary.slice(0, 600), stance: stance?.trim().slice(0, 100) || null }
 }
 
+function cleanInlineText(text, max = 160) {
+  const plain = String(text ?? '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return plain.length > max ? plain.slice(0, max - 1) + '…' : plain
+}
+
+const synthesisDefs = [
+  { key: 'consensus', limit: 800, pattern: /^(?:[一二三四五1-5][\.、:：\s)]*)?(?:已达成(?:的)?共识|共识)$/ },
+  { key: 'disputes', limit: 800, pattern: /^(?:[一二三四五1-5][\.、:：\s)]*)?(?:未解决(?:的)?核心分歧|核心分歧|主要分歧)$/ },
+  { key: 'minority', limit: 600, pattern: /^(?:[一二三四五1-5][\.、:：\s)]*)?(?:少数派保留意见|少数派意见|少数意见)$/ },
+  { key: 'gaps', limit: 600, pattern: /^(?:[一二三四五1-5][\.、:：\s)]*)?(?:证据缺口与冲突|证据缺口)$/ },
+  { key: 'decisions', limit: 1200, pattern: /^(?:[一二三四五1-5][\.、:：\s)]*)?(?:待用户拍板清单|待拍板清单|待拍板事项|待用户拍板)$/ },
+]
+
+function matchSynthesisHeading(line) {
+  const m = line.match(/^#{1,3}[ \t]+(.+?)[ \t]*#*$/)
+  if (!m) return null
+  const title = m[1].replace(/\*\*/g, '').replace(/[：:]\s*$/, '').trim()
+  return synthesisDefs.find(def => def.pattern.test(title))?.key ?? null
+}
+
+function countDecisionItems(text) {
+  if (!text?.trim()) return 0
+  const none = /^(?:无|暂无|没有|无需拍板|无待拍板|none|n\/a)[。.!！]?$/i
+  const lines = text.split(/\r?\n/)
+  const cells = line => line.trim().replace(/^\||(?<!\\)\|$/g, '').split(/(?<!\\)\|/).map(s => s.trim())
+  let count = 0
+  let fence = ''
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (fence) {
+      if (mark?.[0] === fence[0] && mark.length >= fence.length && line.trim() === mark) fence = ''
+      continue
+    }
+    if (mark) {
+      fence = mark
+      continue
+    }
+    const item = /^(?:[-*+•]|\d+[.、)])\s+(.+)$/.exec(line)?.[1].trim()
+    if (item) {
+      if (!none.test(item)) count++
+      continue
+    }
+    if (!line.includes('|') || !lines[i + 1]?.includes('|')) continue
+    const divider = cells(lines[i + 1])
+    if (divider.length !== cells(line).length || !divider.every(s => /^:?-+:?$/.test(s))) continue
+    i++
+    while (lines[i + 1]?.includes('|')) {
+      const row = cells(lines[i + 1])
+      if (row.length !== divider.length) break
+      if (row.some(s => s && !none.test(s))) count++
+      i++
+    }
+  }
+  return count
+}
+
+function parseSynthesis(raw) {
+  const text = String(raw ?? '').replace(/\r\n/g, '\n')
+  if (!text.trim()) return { structured: false, sections: null, truncated: false, decisionCount: 0 }
+  /** @type {Record<string, string[]>} */
+  const buckets = { consensus: [], disputes: [], minority: [], gaps: [], decisions: [] }
+  let current = null
+  let fenceChar = ''
+  let fenceLen = 0
+  for (const line of text.split('\n')) {
+    if (fenceChar) {
+      if (current) buckets[current].push(line)
+      const close = line.match(/^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/)
+      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+        fenceChar = ''
+        fenceLen = 0
+      }
+      continue
+    }
+    const open = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/)
+    if (open) {
+      fenceChar = open[1][0]
+      fenceLen = open[1].length
+      if (current) buckets[current].push(line)
+      continue
+    }
+    const heading = matchSynthesisHeading(line)
+    if (heading) {
+      current = heading
+      continue
+    }
+    if (/^#{1,2}[ \t]+/.test(line)) {
+      current = null
+      continue
+    }
+    if (current) buckets[current].push(line)
+  }
+  let matched = 0
+  let truncated = false
+  /** @type {Record<string, string | null>} */
+  const sections = {}
+  for (const def of synthesisDefs) {
+    const body = trimEdgeBlankLines(buckets[def.key].join('\n'))
+    if (!body) {
+      sections[def.key] = null
+      continue
+    }
+    matched++
+    if (body.length > def.limit) {
+      sections[def.key] = body.slice(0, def.limit - 1).trimEnd() + '…'
+      truncated = true
+    } else {
+      sections[def.key] = body
+    }
+  }
+  if (matched < 2) return { structured: false, sections: null, truncated: false, decisionCount: 0 }
+  return {
+    structured: true,
+    sections,
+    truncated,
+    decisionCount: countDecisionItems(trimEdgeBlankLines(buckets.decisions.join('\n'))),
+  }
+}
+
 function check(condition, message) {
   if (!condition) throw new Error(message)
 }

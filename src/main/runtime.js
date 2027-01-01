@@ -147,6 +147,7 @@ async function startFreshSeatSession(room, round, seat, task, prompt) {
   seat.sessionId = data.id
   seat.lastSettledEndedAt = 0
   seat.drainingBlindSessionId = null
+  seat.taintedSessionId = null
   task.targetSessionId = data.id
   task.baselineEndedAt = 0
   if (!ownedSessions) ownedSessions = new Map()
@@ -155,22 +156,40 @@ async function startFreshSeatSession(room, round, seat, task, prompt) {
   beginStream(data.id, room.id, round.roundNo, task.execId, true)
 }
 
+function isTaintedBlindSeat(seat) {
+  return Boolean(seat.sessionId && seat.taintedSessionId === seat.sessionId)
+}
+
+function markBlindTainted(room, seatId, sessionId = null) {
+  const seat = seatById(room, seatId)
+  const id = sessionId ?? seat.sessionId
+  if (id && seat.sessionId === id) seat.taintedSessionId = id
+}
+
 function shouldRotateBlindSeat(seat) {
   const id = seat.sessionId
   if (!id) return false
+  if (isTaintedBlindSeat(seat)) return true
   if (drainingBlindSessions.has(id)) return true
   if (seat.drainingBlindSessionId === id && !drainedBlindSessions.has(id)) return true
   return false
 }
 
 function markBlindDraining(room, round, task) {
-  if (!round.blind || task === round.synthesis) return
+  if (!round.blind || task === round.synthesis || task.visibility !== 'hidden') return
   const seat = seatById(room, task.seatId)
-  const id = task.targetSessionId ?? seat.sessionId
+  const id = seat.sessionId ?? task.targetSessionId
   if (!id) return
   drainedBlindSessions.delete(id)
   drainingBlindSessions.add(id)
   if (seat.sessionId === id) seat.drainingBlindSessionId = id
+}
+
+function isolateUnpublishedBlindTask(room, round, task) {
+  if (!round.blind || task === round.synthesis || task.visibility !== 'hidden') return
+  // 换绑时 room 先于 round 落盘，旧任务编号不能覆盖当前席位的隔离标记。
+  markBlindTainted(room, task.seatId)
+  markBlindDraining(room, round, task)
 }
 
 async function dispatchTasks(room, round, tasks) {
@@ -239,12 +258,8 @@ async function dispatchTasks(room, round, tasks) {
               await startFreshSeatSession(room, round, seat, task, prompt)
               return true
             })
-            if (!recovered) {
-              markBlindDraining(room, round, task)
-              throw sendErr
-            }
+            if (!recovered) throw sendErr
           } else {
-            markBlindDraining(room, round, task)
             throw sendErr
           }
         }
@@ -257,8 +272,7 @@ async function dispatchTasks(room, round, tasks) {
         invalidateStream(boundId)
         clearStreamEntries(boundId, round.roundNo, task.execId)
       }
-      markBlindDraining(room, round, task)
-      failTask(task, formatDispatchError(err?.message, '席位启动失败，请检查模型、权限或可用额度后重试'))
+      failTask(room, round, task, formatDispatchError(err?.message, '席位启动失败，请检查模型、权限或可用额度后重试'))
     }
   }))
   settleRound(round)
@@ -317,25 +331,32 @@ async function startExtra(room, message) {
   await dispatchTasks(room, round, [task])
 }
 
-function failTask(task, error, status = 'failed') {
+function failTask(room, round, task, error, status = 'failed') {
+  isolateUnpublishedBlindTask(room, round, task)
   if (!task.bodyId) task.replyStatus = status
   task.error = error
   task.sessionStatus = 'idle'
   task.doing = null
 }
 
-async function stopTask(room, task) {
-  const id = task.targetSessionId === null ? null : (task.targetSessionId ?? seatById(room, task.seatId).sessionId)
-  task.sessionStatus = 'idle'
-  if (!id) return
-  await assertOwnedSession(id, room.id, task.seatId)
+function confirmedStopped(session) {
+  return Boolean(session && !isSessionWorking(session) && (idle(session) || isFailedSession(session) || session.archived))
+}
+
+async function stopOwnedSession(room, seatId, id) {
+  await assertOwnedSession(id, room.id, seatId)
   try {
     await kettu.call('sessions.stop', { id })
   } catch {
     // 停止请求可能已经送达，仍须核对会话状态。
   }
-  const session = await kettu.call('sessions.get', id).catch(() => null)
-  if (session && (idle(session) || isFailedSession(session) || session.archived)) return
+  return confirmedStopped(await kettu.call('sessions.get', id).catch(() => null))
+}
+
+async function stopTask(room, task) {
+  const id = task.targetSessionId === null ? null : (task.targetSessionId ?? seatById(room, task.seatId).sessionId)
+  task.sessionStatus = 'idle'
+  if (!id || await stopOwnedSession(room, task.seatId, id)) return
   task.sessionStatus = 'stop_unknown'
   task.error = '尚未确认会话已停止，请查看原会话'
 }
@@ -345,7 +366,8 @@ async function cancelExecution(roomId, roundNo, execId = null, { revealSubmitted
   const round = await getRound(roomId, roundNo)
   const running = roundTasks(round).filter(t => t.replyStatus === 'pending' && (!execId || t.execId === execId))
   check(running.length, '这项任务已经结束')
-  if (!round.settledOutcome) {
+  const wasUnsettled = !round.settledOutcome
+  if (wasUnsettled) {
     round.cancelledAt = now()
     round.revealSubmitted = revealSubmitted
   } else {
@@ -353,11 +375,16 @@ async function cancelExecution(roomId, roundNo, execId = null, { revealSubmitted
   }
   for (const task of running) {
     const id = task.targetSessionId ?? seatById(room, task.seatId).sessionId
-    markBlindDraining(room, round, task)
     invalidateStream(id)
     clearStreamEntries(id, round.roundNo, task.execId)
-    failTask(task, null, 'cancelled')
+    failTask(room, round, task, null, 'cancelled')
     task.sessionStatus = 'stopping'
+  }
+  if (round.blind && wasUnsettled && !execId) {
+    // 停止盲答时包含已隐藏交卷的席位；提前亮牌时包含未产出公开正文的所有席位，防止后续公开轮复用带未公开上下文的会话。
+    for (const task of round.seats) {
+      if (!revealSubmitted || !task.bodyId) isolateUnpublishedBlindTask(room, round, task)
+    }
   }
   settleRound(round)
   await saveRoom(room, round)
@@ -367,17 +394,33 @@ async function cancelExecution(roomId, roundNo, execId = null, { revealSubmitted
   return room
 }
 
-async function archiveRoom(room, archiveSessions) {
+async function checkRoomStopped(room, archiveSessions = false) {
   check(!room.activeRound, '请先停止讨论')
   const seats = room.seats.filter(s => s.sessionId)
+  for (const seat of seats) {
+    if (archiveSessions) {
+      await checkSession(room, seat, { allowFailed: true })
+      continue
+    }
+    const session = await kettu.call('sessions.get', seat.sessionId).catch(() => null)
+    check(confirmedStopped(session), seat.label + '的会话仍在运行或状态未确认，请稍后重试')
+  }
+  return seats
+}
+
+async function archiveRoom(room, archiveSessions) {
+  const seats = await checkRoomStopped(room, archiveSessions)
   if (archiveSessions) {
-    for (const seat of seats) await checkSession(room, seat, { allowFailed: true })
     for (const seat of seats) {
       await assertOwnedSession(seat.sessionId, room.id, seat.seatId)
       await kettu.call('sessions.archive', { id: seat.sessionId })
     }
   }
-  for (const seat of seats) seat.sessionId = null
+  for (const seat of seats) {
+    seat.sessionId = null
+    seat.drainingBlindSessionId = null
+    seat.taintedSessionId = null
+  }
   room.archived = true
   await saveRoom(room)
 }
@@ -415,25 +458,25 @@ function incompleteStreamReply(streamed) {
   return INCOMPLETE_REPLY_PREFIX + streamed.text
 }
 
-async function collectReply(room, round, task, session, event, fromTurnEnded = false) {
+async function collectReply(room, round, task, session, event, binding = null) {
   const seat = seatById(room, task.seatId)
   const endedAt = session.lastTurn?.endedAt
   if (!endedAt || endedAt <= task.baselineEndedAt || endedAt <= seat.lastSettledEndedAt) return false
   const id = task.targetSessionId === null ? null : (task.targetSessionId ?? seat.sessionId)
   if (!id) return false
   // 巡检抢先收卷时无法确认旧盲答的 turnEnded 与最后分片已排空，统一登记盲答隔离。
-  if (!fromTurnEnded) markBlindDraining(room, round, task)
+  if (!binding) markBlindDraining(room, round, task)
   if (event.outcome !== 'end_turn') {
     takeStreamReply(id, round.roundNo, task.execId)
     invalidateStream(id)
     seat.lastSettledEndedAt = endedAt
     task.durationMs = event.durationMs ?? session.lastTurn.durationMs
     addUsage(room.totals, event.usage)
-    failTask(task, '会话已中断，请查看原会话后重试')
+    failTask(room, round, task, '会话已中断，请查看原会话后重试')
     return true
   }
   await assertOwnedSession(id, room.id, seat.seatId)
-  if (!fromTurnEnded) {
+  if (!binding?.complete) {
     // 巡检路径不能假定 session.output 已排空：读取失败时保留任务等待正常 turnEnded 或下一次巡检；若读回为空但有流式草稿，必须标明不完整。
     let text
     try {
@@ -465,7 +508,7 @@ async function collectReply(room, round, task, session, event, fromTurnEnded = f
       if (streamed?.text?.trim()) {
         text = incompleteStreamReply(streamed)
       } else {
-        failTask(task, '无法读取回复，请检查会话和插件权限')
+        failTask(room, round, task, '无法读取回复，请检查会话和插件权限')
         return true
       }
     }
@@ -479,7 +522,7 @@ async function finalizeReply(room, round, task, rawText) {
     text = text.slice(0, MAX_REPLY_CHARS) + '\n\n[正文过长，后续内容已截断，请查看原会话]'
   }
   if (!text) {
-    failTask(task, '席位没有返回正文', 'missing')
+    failTask(room, round, task, '席位没有返回正文', 'missing')
     return true
   }
   const bodyId = await newId(room.id + '_reply')
@@ -520,33 +563,46 @@ function setWaiting(task, waiting) {
 
 async function reconcile(room, round, task, error = false) {
   const seat = seatById(room, task.seatId)
+  if (task.targetSessionId && seat.sessionId && task.targetSessionId !== seat.sessionId) {
+    const seatOwner = await ownerOf(seat.sessionId)
+    if (!seatOwner || (seatOwner.roomId === room.id && seatOwner.seatId === seat.seatId)) {
+      // 房间先于登记表和轮次写入。先恢复当前绑定的拦截，再停止新会话，不能收取旧回复。
+      for (const id of [task.targetSessionId, seat.sessionId]) {
+        invalidateStream(id)
+        clearStreamEntries(id, round.roundNo, task.execId)
+      }
+      await syncSessionRegistry(room, false)
+      task.targetSessionId = seat.sessionId
+      failTask(room, round, task, '会话绑定状态未同步，请重试')
+      await stopTask(room, task)
+      return true
+    }
+  }
   if (task.replyStatus === 'pending' && task.targetSessionId === null) {
     // 轮换或新建会话中途进程重启：目标会话从未绑定，绝不能去读旧会话的 lastTurn。
-    failTask(task, '会话未能完成启动，请重试')
+    failTask(room, round, task, '会话未能完成启动，请重试')
     return true
   }
   const boundId = task.targetSessionId ?? seat.sessionId
+  const session = boundId && await kettu.call('sessions.get', boundId).catch(() => null)
   if (boundId) {
     const owner = await ownerOf(boundId)
-    if (!owner || owner.roomId !== room.id || owner.seatId !== seat.seatId) {
-      // 换绑写入中途崩溃导致目标会话与登记表不一致：若目标会话仍归属同 Agent 且存在，先补齐登记表并继续对账，否则安全结束避免永久锁房。
-      const candidate = await kettu.call('sessions.get', boundId).catch(() => null)
-      if (candidate && !candidate.archived && candidate.agent === seat.agent
-        && (candidate.projectKey ?? null) === (room.projectKey ?? null)) {
-        seat.sessionId = boundId
-        if (!ownedSessions) ownedSessions = new Map()
-        ownedSessions.set(boundId, { roomId: room.id, seatId: seat.seatId,
-          toolPolicy: room.toolPolicy, projectPath: room.projectPath })
-        await saveRoom(room, round)
-      } else {
-        failTask(task, '会话绑定状态未同步，请重试')
-        return true
-      }
+    // 冷启动按房间补齐的拦截登记不能代替收卷前对实际会话的核验。
+    const drifted = session && (session.agent !== seat.agent || (session.projectKey ?? null) !== (room.projectKey ?? null))
+    const conflict = owner && (owner.roomId !== room.id || owner.seatId !== seat.seatId)
+    if (conflict || (drifted && (!owner || task.replyStatus === 'pending')) || (!owner && (!session || session.archived))) {
+      failTask(room, round, task, '会话绑定状态未同步，请重试')
+      return true
+    }
+    if (!owner) {
+      seat.sessionId = boundId
+      ownedSessions.set(boundId, { roomId: room.id, seatId: seat.seatId,
+        toolPolicy: room.toolPolicy, projectPath: room.projectPath })
+      await saveRoom(room, round)
     }
   }
-  const session = boundId && await kettu.call('sessions.get', boundId).catch(() => null)
   if (task.replyStatus !== 'pending') {
-    if (session && (idle(session) || isFailedSession(session) || session.archived)) {
+    if (confirmedStopped(session)) {
       task.sessionStatus = 'idle'
       task.error = null
       return true
@@ -555,10 +611,9 @@ async function reconcile(room, round, task, error = false) {
   }
   if (session?.lastTurn && await collectReply(room, round, task, session, session.lastTurn)) return true
   if (error || session?.attention === 'error' || session?.state === 'failed' || session?.archived) {
-    markBlindDraining(room, round, task)
     invalidateStream(boundId)
     clearStreamEntries(boundId, round.roundNo, task.execId)
-    failTask(task, session?.state === 'failed'
+    failTask(room, round, task, session?.state === 'failed'
       ? '原会话出错，可直接重试（将自动使用新会话）或查看原会话'
       : '会话出现错误，请查看原会话')
     return true
@@ -569,10 +624,9 @@ async function reconcile(room, round, task, error = false) {
   }
   const waiting = task.sessionStatus === 'waiting_user'
   if (now() >= (waiting ? task.waitingDeadlineAt : task.deadlineAt)) {
-    markBlindDraining(room, round, task)
     invalidateStream(boundId)
     clearStreamEntries(boundId, round.roundNo, task.execId)
-    failTask(task, waiting ? '等待确认已超过 15 分钟' : '席位回复超时')
+    failTask(room, round, task, waiting ? '等待确认已超过 15 分钟' : '席位回复超时')
     await stopTask(room, task)
     return true
   }
@@ -720,7 +774,7 @@ async function activeTask(id) {
   const owner = await ownerOf(id)
   if (!owner) return
   const room = await getRoom(owner.roomId)
-  if (!room.activeRound) return
+  if (!room.activeRound || seatById(room, owner.seatId).sessionId !== id) return
   const round = await getRound(room.id, room.activeRound)
   const task = roundTasks(round).find(t => t.seatId === owner.seatId && t.replyStatus === 'pending'
     && (t.targetSessionId === undefined || t.targetSessionId === id))
@@ -771,7 +825,9 @@ async function maybeRecoverHibernatedSession(room, round, task) {
     const prompt = await buildPrompt(room, round, seat, task === round.synthesis)
     await startFreshSeatSession(room, round, seat, task, prompt)
   } catch (err) {
-    failTask(task, formatDispatchError(err?.message, '原休眠会话唤醒失败，自动重建会话也未成功'))
+    invalidateStream(id)
+    clearStreamEntries(id, round.roundNo, task.execId)
+    failTask(room, round, task, formatDispatchError(err?.message, '原休眠会话唤醒失败，自动重建会话也未成功'))
   }
   return true
 }
@@ -812,13 +868,11 @@ async function handleSession(type, event, capturedBinding = null) {
   if (type === 'turnEnded') {
     const binding = resolveOutputBinding(id, room, round, task, capturedBinding)
     if (!binding) return
-    if (!await collectReply(room, round, task, session, event, binding.complete)) return
+    if (!await collectReply(room, round, task, session, event, binding)) return
   } else if (type === 'archived') {
-    drainingBlindSessions.delete(id)
-    drainedBlindSessions.add(id)
     invalidateStream(id)
     clearStreamEntries(id, round.roundNo, task.execId)
-    failTask(task, '会话已被归档，请解除绑定后重试')
+    failTask(room, round, task, '会话已被归档，请解除绑定后重试')
   } else if (event.reason === 'error') {
     const live = await kettu.call('sessions.get', id).catch(() => null)
     if (isStaleErrorEvent(session, live)) return
@@ -830,7 +884,7 @@ async function handleSession(type, event, capturedBinding = null) {
   } else {
     const waiting = event.reason === 'permission' || !!session.waiting || session.state === 'awaiting_permission'
     const changed = setWaiting(task, waiting)
-    task.doing = session.doing ?? null
+    task.doing = safeDoing(session.doing)
     queueUpdate(id, { ...target, type: 'seat:activity', sessionStatus: task.sessionStatus,
       doing: task.doing, waiting: session.waiting ?? Number(waiting) })
     if (!changed) return

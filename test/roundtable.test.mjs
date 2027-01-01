@@ -242,8 +242,9 @@ test('交叉质疑使用匿名发言，过滤跨轮重复结束事件，保留�
 })
 
 test('只拦截自有会话，按目录边界核验全部路径，拒绝敏感文件和命令', async () => {
-  const { h, start, ui } = setup()
+  const { h, start, ui, room } = setup()
   await start({ toolPolicy: 'scoped_review', projectKey: 'a' })
+  assert.deepEqual(room().seats.map(s => s.guardLabel), ['只读模式 + 权限边界检查', '项目内读搜约束（应用层）'])
   assert.equal(h.toolCalls.find(c => c.name === 'start_session').input.project, project.projectPath)
   const hook = (paths, extra = {}, event = 'session.beforeTool') =>
     h.hook(event, { sessionId: 'codex', request: { kind: 'read', paths, command: null, ...extra } })
@@ -257,7 +258,8 @@ test('只拦截自有会话，按目录边界核验全部路径，拒绝敏感�
   assert.ok((await hook(['src'], { command: '命令' })).deny)
   assert.ok((await hook(['src'], { kind: 'edit' })).deny)
   assert.ok((await hook([])).ask)
-  assert.ok((await hook(['.'], { kind: 'search' })).ask)
+  assert.equal(await hook(['.'], { kind: 'search' }), undefined)
+  assert.equal(await hook([project.projectPath], { kind: 'search' }), undefined)
   assert.ok((await hook([], {}, 'session.permissionRequested')).deny)
   await ui('seat:unbind', { seatId: 's1' })
   assert.equal(await hook(['.env']), undefined)
@@ -473,7 +475,7 @@ test('list_rooms 默认不查目录，按需列出项目、额度和每个智能
   })
 })
 
-test('create_room 默认按优先顺序自动选席、派发首轮并打开圆桌页', async () => {
+test('create_room 按优先顺序自动选席、派发首轮并在 openView: true 时打开圆桌页', async () => {
   const available = [
     { id: 'other', name: '其他', state: 'ready' }, agents[1],
     { id: 'antigravity', name: 'Antigravity', state: 'ready', models: [{ id: '模型乙', efforts: ['max'] }] },
@@ -483,9 +485,10 @@ test('create_room 默认按优先顺序自动选席、派发首轮并打开圆�
     workspace: { agents: available },
     toolsCall: ({ name, input }) => name === 'list_agents' ? { data: available } : { data: { id: input.agent } },
   })
-  const result = await h.tool('create_room', { ...roomArgs, evidence: '材料正文' }, { session: '外部' })
+  const result = await h.tool('create_room', { ...roomArgs, evidence: '材料正文', openView: true }, { session: '外部' })
   assert.deepEqual(result, {
     roomId: room().id, title: create.title, mode: 'discussion', toolPolicy: 'brief_only', status: 'running', roundNo: 1,
+    card: { v: 1, roundNo: 1, action: 'create' },
     seats: [
       { seatId: 's1', label: 'Codex', agent: 'codex', model: '模型甲', effort: 'high', sessionId: 'codex' },
       { seatId: 's2', label: 'Antigravity', agent: 'antigravity', model: '模型乙', effort: 'max', sessionId: 'antigravity' },
@@ -887,6 +890,7 @@ test('MCP 新建项目支持自定义显示名，拒绝任意路径、未配置�
   assert.deepEqual((await denied.h.tool('list_rooms', {})).rooms, [])
   await h.tool('create_room', args)
   assert.equal(room().workspaceMode, 'new')
+  assert.deepEqual(room().seats.map(s => s.guardLabel), ['新建工作区只读模式', '新建工作区读搜约束'])
   assert.equal(room().projectName, '测试工作区')
   assert.deepEqual(starts(), [])
 })
@@ -1836,7 +1840,7 @@ test('巡检抢先收卷盲答、运行中盲答防释放拦截、换绑半途�
   await envP.end('pi-2', '公开乙', 4000)
   assert.equal(envP.round().seats[0].bodyPreview, 'PUBLIC')
 
-  // 2. 换绑持久化半途中断（round 指向新会话而 room/rt:sessions 仍指旧会话）重启后，巡检自动修复登记表并完成收卷
+  // 2. 房间先于登记表和轮次落盘。轮次目标冲突时始终保留房间绑定，登记缺失时据此补齐。
   const envSplitSeed = setup()
   await envSplitSeed.start({ mode: 'discussion' })
   await envSplitSeed.end('codex', '首轮甲', 2000)
@@ -1851,8 +1855,7 @@ test('巡检抢先收卷盲答、运行中盲答防释放拦截、换绑半途�
     replyStatus: 'pending', visibility: 'revealed', bodyId: null, error: null, durationMs: null,
     deadlineAt: 303000, baselineEndedAt: 0, targetSessionId: 'codex-2',
   }
-  const envSplit = setup({
-    storage: splitSnap,
+  const splitOptions = {
     sessions: [
       { id: 'codex', agent: 'codex', mode: 'read-only', state: 'failed', projectKey: null },
       { id: 'codex-2', agent: 'codex', mode: 'read-only', state: 'ready', projectKey: null,
@@ -1860,13 +1863,34 @@ test('巡检抢先收卷盲答、运行中盲答防释放拦截、换绑半途�
       { id: 'pi', agent: 'pi', mode: null, state: 'ready', projectKey: null },
     ],
     sessionsRead: ({ id }) => ({ turns: [{ assistant: id === 'codex-2' ? '修复后的总结正文' : '' }] }),
+  }
+  const consistent = setup({ ...splitOptions, storage: structuredClone(splitSnap) })
+  await consistent.h.emit('background.wake', { name: 'watchdog' })
+  assert.equal(consistent.room().seats[0].sessionId, 'codex')
+  assert.equal(consistent.round().synthesis.replyStatus, 'failed')
+  assert.ok((await consistent.h.hook('session.beforeTool', { sessionId: 'codex' })).deny)
+
+  delete splitSnap['rt:sessions'].codex
+  const splitReads = []
+  const envSplit = setup({
+    ...splitOptions, storage: splitSnap,
+    sessionsRead(opts) {
+      splitReads.push(opts.id)
+      return splitOptions.sessionsRead(opts)
+    },
   })
   await envSplit.h.emit('background.wake', { name: 'watchdog' })
   await envSplit.ui('room:open', { roomId: sRoomId })
-  assert.equal(envSplit.room().seats[0].sessionId, 'codex-2')
-  assert.equal(envSplit.round().synthesis.replyStatus, 'replied')
-  assert.equal(envSplit.round().synthesis.summary, '修复后的总结正文')
-  assert.ok((await envSplit.h.hook('session.beforeTool', { sessionId: 'codex-2' })).deny)
+  assert.equal(envSplit.room().seats[0].sessionId, 'codex')
+  const registry = envSplit.h.storage.get('rt:sessions')
+  assert.equal(registry.codex.roomId, sRoomId)
+  assert.equal(registry.codex.seatId, 's1')
+  assert.equal(registry['codex-2'], undefined)
+  assert.ok((await envSplit.h.hook('session.beforeTool', { sessionId: 'codex' })).deny)
+  assert.equal(await envSplit.h.hook('session.beforeTool', { sessionId: 'codex-2' }), undefined)
+  assert.equal(envSplit.round().synthesis.replyStatus, 'failed')
+  assert.equal(envSplit.round().synthesis.bodyId, null)
+  assert.ok(!splitReads.includes('codex-2'))
 
   // 3. 剩余 2 个 perDay 名额且宿主立即计入 startedToday 但延迟返回新 ID 时，两席并发兜底均成功重建（不重复扣减）
   let seqD = 0

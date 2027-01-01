@@ -1,10 +1,11 @@
-function toolRoom(room) {
-  return {
+function toolRoom(room, card = null) {
+  const base = {
     roomId: room.id, title: room.title, mode: room.mode, toolPolicy: room.toolPolicy,
     status: roomSummary(room).status, roundNo: room.activeRound ?? room.lastRoundNo,
     seats: room.seats.map(({ seatId, label, agent, model, effort, sessionId }) =>
       ({ seatId, label, agent, model, effort, sessionId })),
   }
+  return card ? { ...base, card: { v: 1, roundNo: card.roundNo, action: card.action } } : base
 }
 
 // 新席位可能在 start_session 返回前调用工具。等派发登记完成，再检查调用方。
@@ -93,11 +94,11 @@ exports.create_room = async (args, ctx) => {
     }
   })
   const room = await requestRoom(input, null, true)
-  if (args.openView !== false) {
+  if (args.openView === true) {
     await kettu.call('ui.openView', 'roundtable', { roomId: room.id }).catch(() => {})
     await post(await projectRoom(room, true))
   }
-  return toolRoom(room)
+  return toolRoom(room, { roundNo: room.lastRoundNo, action: 'create' })
 }
 
 exports.get_room = async (args, ctx) => {
@@ -106,12 +107,25 @@ exports.get_room = async (args, ctx) => {
     const view = await projectRoom(room)
     const rounds = args.roundNo == null ? view.rounds : view.rounds.filter(r => r.roundNo === args.roundNo)
     check(args.roundNo == null || rounds.length, '找不到这一轮讨论')
-    if (args.includeFullText) {
-      const replies = rounds.flatMap(roundTasks).filter(t => t.visibility === 'revealed' && t.bodyId)
-      await Promise.all(replies.map(async t => {
-        t.text = (await publicBody(t.bodyId)).text.slice(0, 12000)
-      }))
-    }
+    await Promise.all(rounds.map(async round => {
+      const s = round.synthesis
+      if (s?.visibility === 'revealed' && s.bodyId) {
+        const { text } = await publicBody(s.bodyId)
+        const parsed = parseSynthesis(text)
+        if (parsed.structured) {
+          s.sections = parsed.sections
+          s.sectionsTruncated = parsed.truncated
+          s.decisionCount = parsed.decisionCount
+        }
+        if (args.includeFullText) s.text = text.slice(0, 12000)
+      }
+      if (args.includeFullText) {
+        const replies = round.seats.filter(t => t.visibility === 'revealed' && t.bodyId)
+        await Promise.all(replies.map(async t => {
+          t.text = (await publicBody(t.bodyId)).text.slice(0, 12000)
+        }))
+      }
+    }))
     return { ...toolRoom(room), maxRounds: room.maxRounds, rounds }
   })
 }
@@ -136,7 +150,7 @@ exports.send_followup = async (args, ctx) => {
     const targetSeatIds = rawTargets?.length ? rawTargets.map(name => resolveToolSeat(room, name)) : undefined
     const updated = await startRound(room, { kind, userPrompt: prompt, targetSeatIds, blind, interruptRunning })
     await publishRoom(updated)
-    return toolRoom(updated)
+    return toolRoom(updated, { roundNo: updated.lastRoundNo, action: kind })
   })
 }
 
@@ -175,6 +189,6 @@ exports.finish_round = async (args, ctx) => {
       default: throw new Error('请选择总结、亮牌、停止或归档')
     }
     await publishRoom(room)
-    return toolRoom(room)
+    return toolRoom(room, { roundNo, action: args.action })
   })
 }
